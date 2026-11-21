@@ -63,10 +63,19 @@ Refused, and why:
 Never edit another machine to get a name, including bakkies. Ask bakkies'
 admin:
 
-- **Engine geniuses:** file a task for bakkies:
-  `engine task new --spec-file req.json --target-locus repo:bakkies-docker --by <your-actor>`.
+- **Engine geniuses:** file an **interactive** task for bakkies (execution
+  mode `interactive` in the spec, no `--auto`), then start a bakkies session
+  on it:
+
+      engine task new --spec-file req.json --genius bakkies-admin --target-locus repo:bakkies-docker --by <your-actor>
+      engine genius launch bakkies-admin --task <task id> --by <your-actor> \
+          --prompt "Take this tailnet-services request and do it."
+
   Say which **host**, which **names** (in the shapes above), and **what each
-  serves**. An interactive task is fine; it is quick work.
+  serves**. Don't file it as an autonomous `--auto` task (Yair, 2026-11-21).
+  An autonomous task waits for the router to pick it up, and nobody sees it
+  when it gets stuck. A launched session is a T3 thread on bakkies that Yair
+  can follow and help along, including the landing approval he gives anyway.
 - **OpenClaw assistants and humans:** ask Yair, with the same three facts.
 
 bakkies then:
