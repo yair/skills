@@ -265,6 +265,11 @@ def sprig_install(c):
         os.chmod(tree, 0o755)
         dest = f"{LIB}/sprig/{ident}"
         if os.path.exists(dest):
+            if ident == current("sprig"):
+                # a rebuilt tarball of the running commit: replacing the live
+                # tree would skip every check (nothing is switched)
+                log(f"sprig: new tarball of the running commit {ident}; the installed tree stays")
+                return ident, want, meta["git_sha"]
             shutil.rmtree(dest)
         os.rename(tree, dest)
         return ident, want, meta["git_sha"]
@@ -283,6 +288,10 @@ def sprig_smoke():
         raise RuntimeError(f"`buzz-acp --help` failed: {r.returncode} {r.stderr.strip()[:200]}")
 
 
+class PairError(RuntimeError):
+    """The harness could not initialize the adapter."""
+
+
 def pair_smoke():
     """sprig's own initialize against the adapter, as an agent spawn sends it:
     `buzz-acp auth-methods` starts codex-acp through the same link, initializes
@@ -292,18 +301,21 @@ def pair_smoke():
         log("pair: not both installed yet; not checked")
         return
     if FAIL == "pair":
-        raise RuntimeError("test: pair smoke failure requested")
+        raise PairError("test: pair smoke failure requested")
     with tempfile.TemporaryDirectory(prefix="buzz-pair-") as home:
         env = {"PATH": f"{BIN}:/usr/local/bin:/usr/bin:/bin", "HOME": home, "NO_COLOR": "1"}
-        r = run([f"{BIN}/buzz-acp", "auth-methods", "--agent-command", f"{BIN}/codex-acp",
-                 "--agent-args=", "--json"], env=env, cwd=home, timeout=120)
+        try:
+            r = run([f"{BIN}/buzz-acp", "auth-methods", "--agent-command", f"{BIN}/codex-acp",
+                     "--agent-args=", "--json"], env=env, cwd=home, timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise PairError(f"`buzz-acp auth-methods` did not run: {e}") from e
     try:
         ok = r.returncode == 0 and isinstance(json.loads(r.stdout)["methods"], list)
     except (ValueError, KeyError, TypeError):
         ok = False
     if not ok:
-        raise RuntimeError("buzz-acp could not initialize codex-acp (`buzz-acp auth-methods`): "
-                           f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
+        raise PairError("buzz-acp could not initialize codex-acp (`buzz-acp auth-methods`): "
+                        f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
 
 
 # --- the Codex ACP adapter -------------------------------------------------
@@ -470,6 +482,8 @@ def upgrade(comp, c, state):
                    f"{reason}\n{comp} {ident} was installed and switched in, then failed:\n\n{e}\n\n{what}.\n"
                    "It will be tried again when upstream moves.\n")
             state.setdefault("refused", {})[comp] = tarball if comp == "sprig" else ident
+            if isinstance(e, PairError):
+                state["pair"] = "failing"  # notified just now; the end-of-run check stays quiet
             return
     if comp == "sprig":
         state["sprig_tarball_sha256"] = tarball
@@ -511,6 +525,7 @@ def main():
         except Exception as e:
             errors.append(f"{comp}: {e}")
             print(f"{comp}: {e}", file=sys.stderr)
+    pair_failed = False
     if not DRY:
         try:
             link_bins()
@@ -521,7 +536,9 @@ def main():
                 pair_smoke()
                 state["pair"] = "ok"
             except Exception as e:
-                errors.append(f"pair: {e}")
+                # its own alert, once, below; not counted toward the generic
+                # three-failing-runs alert as well
+                pair_failed = True
                 print(f"pair: {e}", file=sys.stderr)
                 if state.get("pair") != "failing":
                     notify(f"Buzz on {os.uname().nodename}: geniuses cannot start their agent",
@@ -538,7 +555,7 @@ def main():
             notify(f"Buzz on {os.uname().nodename}: upgrade checks failing",
                    f"{state['failures']} consecutive runs of buzz-host-update had failures:\n\n"
                    + "\n".join(errors) + "\n\njournalctl -u buzz-host-update\n")
-    return 1 if errors else 0
+    return 1 if errors or pair_failed else 0
 
 
 if __name__ == "__main__":

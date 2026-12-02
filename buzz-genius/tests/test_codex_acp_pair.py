@@ -180,5 +180,98 @@ class Pair(unittest.TestCase):
         self.u.pair_smoke()
 
 
+
+class Alerts(unittest.TestCase):
+    """One alert per pair failure, whichever path finds it (review F1)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.u = u = load_updater(self.root)
+        for comp in ("sprig", "codex-acp"):
+            os.makedirs(f"{u.LIB}/{comp}/old")
+            os.symlink("old", f"{u.LIB}/{comp}/current")
+        self.sent = []
+        u.notify = lambda subject, body: self.sent.append(subject)
+        u.sprig_plan = lambda c, state: ("sprig: nothing new", None, None)
+        u.adapter_plan = lambda c, state: ("codex-acp: nothing new", None)
+        u.FAIL = "pair"
+        self.argv = sys.argv
+        sys.argv = ["buzz-host-update"]
+
+    def tearDown(self):
+        sys.argv = self.argv
+        shutil.rmtree(self.root)
+
+    def state(self):
+        with open(self.u.STATE) as f:
+            return json.load(f)
+
+    def test_a_failing_pair_alerts_once_and_not_as_a_generic_failure(self):
+        for _ in range(4):
+            self.assertEqual(self.u.main(), 1)
+        self.assertEqual(self.sent, ["Buzz on %s: geniuses cannot start their agent" % os.uname().nodename])
+        self.assertEqual(self.state()["failures"], 0)
+        self.u.FAIL = ""
+        self.u.pair_smoke = lambda: None
+        self.assertEqual(self.u.main(), 0)
+        self.assertEqual(self.state()["pair"], "ok")
+
+    def test_a_rollback_for_the_pair_is_the_only_alert(self):
+        u = self.u
+        u.adapter_plan = lambda c, state: ("codex-acp old -> new", "new")
+
+        def install(version):
+            os.makedirs(f"{u.LIB}/codex-acp/{version}")
+            return version
+        u.adapter_install = install
+        u.adapter_smoke = lambda ident: None
+        self.assertEqual(u.main(), 1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("failed its smoke check, rolled back to old", self.sent[0])
+        self.assertEqual(os.readlink(f"{u.LIB}/codex-acp/current"), "old")
+        self.assertEqual(self.state()["refused"], {"codex-acp": "new"})
+
+
+class SameCommit(unittest.TestCase):
+    """A rebuilt sprig tarball of the running commit leaves the live tree alone (review F2)."""
+
+    def setUp(self):
+        import hashlib, io, tarfile
+        self.root = tempfile.mkdtemp()
+        self.u = u = load_updater(self.root)
+        binary = b"#!/bin/sh\necho new build\n"
+        meta = {"git_sha": "abcdef1234567890", "binaries": [
+            {"name": "sprig", "sha256": hashlib.sha256(binary).hexdigest()}]}
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as t:
+            for name, data in (("sprig", binary), ("sprig.json", json.dumps(meta).encode())):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o755
+                t.addfile(info, io.BytesIO(data))
+        tgz = buf.getvalue()
+        digest = hashlib.sha256(tgz).hexdigest().encode()
+        u.get = lambda url, raw=False, timeout=30: digest + b"  x\n" if url.endswith(".sha256") else tgz
+        os.makedirs(f"{u.LIB}/sprig/abcdef123456")
+        with open(f"{u.LIB}/sprig/abcdef123456/sprig", "w") as f:
+            f.write("running build")
+        self.conf = {"SPRIG_TARGET": "x86_64-unknown-linux-musl"}
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_the_running_tree_stays(self):
+        os.symlink("abcdef123456", f"{self.u.LIB}/sprig/current")
+        self.assertEqual(self.u.sprig_install(self.conf)[0], "abcdef123456")
+        with open(f"{self.u.LIB}/sprig/abcdef123456/sprig") as f:
+            self.assertEqual(f.read(), "running build")
+
+    def test_a_tree_not_running_is_replaced(self):
+        os.makedirs(f"{self.u.LIB}/sprig/other")
+        os.symlink("other", f"{self.u.LIB}/sprig/current")
+        self.assertEqual(self.u.sprig_install(self.conf)[0], "abcdef123456")
+        with open(f"{self.u.LIB}/sprig/abcdef123456/sprig") as f:
+            self.assertEqual(f.read(), "#!/bin/sh\necho new build\n")
+
+
 if __name__ == "__main__":
     unittest.main()
