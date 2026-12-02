@@ -667,7 +667,8 @@ def option(words, name):
 
 def session_engine_ids(sess):
     """Task (or change) ids this session acted on as owner/claimant, tasks it
-    merely filed, and the titles of grabs whose output lost the task's id."""
+    merely filed, and (title, actor, time) of grabs whose output lost the
+    task's id."""
     acted, filed, grab_titles = set(), set(), set()
     inboxes = set()
     for c in sess.commands:
@@ -689,12 +690,18 @@ def session_engine_ids(sess):
                 filed.update(ids[:1])
             elif w[0] == "task" and len(w) > 2 and w[1] in ENGINE_TASK_VERBS:
                 acted.add(w[2])
-            elif w[0] == "grab":
-                ids = GRAB_TASK_RE.findall(c.output)
+            elif w[0] == "grab" and not {"-h", "--help"} & set(w) and option(w, "--title") is not None \
+                    and option(w, "--by") is not None:  # without them grab claims nothing
+                # grab's JSON names it "task"; `| jq -r .task` leaves it alone
+                # on a line.
+                ids = GRAB_TASK_RE.findall(c.output) or [
+                    ln.strip() for ln in c.output.splitlines()
+                    if UUID_RE.fullmatch(ln.strip()) and ln.strip() not in inboxes]
                 if ids:
                     acted.add(ids[0])
-                elif option(w, "--title"):
-                    grab_titles.add(option(w, "--title"))
+                else:
+                    grab_titles.add((option(w, "--title"), option(w, "--by"),
+                                     time.strftime("%H:%M", time.localtime(c.ts)) if c.ts else "?"))
             elif w[0] in ("submit", "enter") and len(w) > 1:
                 acted.add(w[1])
             elif w[0] == "worktree" and len(w) > 2 and w[1] == "new":
@@ -714,16 +721,23 @@ def check_engine(sess, rep, actor):
         rep.add("OK", "engine", "engine", "this session did not touch engine tasks")
         return []
     if grab_titles:
-        # A grab whose output was cut before its task id: find the task by
-        # title among the open ones. A grabbed task no longer open is no
-        # open work.
+        # A grab whose output lost its task id (cut by `| tail`, say): find
+        # the task by its title among the open tasks the grab's actor holds.
+        # A grabbed task no longer open is no open work. A grab whose title
+        # or actor the command line doesn't spell out can't be looked up;
+        # it blocks like a failed lookup, and --ack grab@HH:MM settles it.
         open_tasks = engine_json("task", "list")
-        if open_tasks is None:
-            rep.add("FAIL", "engine", "grab", "could not list Engine tasks to find a grab's task",
-                    "engine task list")
-        for title in sorted(grab_titles):
-            for t in open_tasks or []:
-                if t.get("title") == title:
+        for title, by, at in sorted(grab_titles, key=lambda g: tuple(x or "" for x in g)):
+            literal = all(x and not set("$`") & set(x) for x in (title, by))
+            if not literal or open_tasks is None:
+                rep.add("FAIL", "engine", f"grab@{at}",
+                        f"engine grab at {at}: its task id is not in the output and "
+                        + ("engine task list failed" if literal else "its --title/--by are not literal"),
+                        f"find its task (engine task list --status claimed), settle it, then --ack grab@{at}")
+                continue
+            for t in open_tasks:
+                claimed = t.get("claimed_by") or ""
+                if t.get("title") == title and claimed.split(":")[0] == by.split(":")[0]:
                     acted.add(t["id"])
     mrs = engine_json("mr", "list") or []
     tasks, seen = [], set()

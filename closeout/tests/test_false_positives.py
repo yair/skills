@@ -24,6 +24,8 @@ TASK_DONE = "c459ff19-8add-4d9a-83d9-06913ca7ccde"
 CHANGE = "97623d1a-f325-4f39-ade9-0c47f49e06fe"
 INBOX = "180c5638-4440-5914-8cea-61825678d3a0"
 LOCUS = "daf87105-4fd9-54a4-99f1-d4bb04166f5f"
+OTHER = "22222222-3333-4444-8555-666666666666"
+OTHER_CHANGE = "33333333-4444-4555-8666-777777777777"
 
 FAKE_ENGINE = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -143,6 +145,32 @@ class InboxIdIsNotATask(Base):
         sess = self.session(('engine grab --title "open work" --by claude | tail -30', GRAB_TAIL))
         items = self.engine_items(sess)
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_grab_filtered_to_its_bare_id_still_claims(self):
+        # Review round 2, F3: `| jq -r .task` leaves only the UUID.
+        sess = self.session(('engine grab --title "$title" --by claude | jq -r .task', TASK_OPEN + "\n"))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_grab_help_is_no_grab(self):
+        sess = self.session(("engine grab --help 2>&1 | head -40", "usage: engine grab [-h] --title TITLE --by BY"))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
+
+    def test_unidentifiable_grab_blocks(self):
+        sess = self.session(('engine grab --title "$title" --by claude | tail -30', GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertEqual([i[0] for i in items if i[1].startswith("grab@")], ["FAIL"], items)
+
+    def test_same_title_task_of_another_actor_is_not_ours(self):
+        # Review round 2, F4: title alone doesn't make a task this session's.
+        self.set_db(tasks=[
+            {"id": TASK_DONE, "title": "finished work", "status": "done", "claimed_by": "claude"},
+            {"id": OTHER, "title": "finished work", "status": "in-review", "claimed_by": "someone-else"},
+        ], mrs=[{"id": OTHER_CHANGE, "task_id": OTHER, "status": "in-review", "reviewer_verdict": None}])
+        sess = self.session(('engine grab --title "finished work" --by claude | tail -30', GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
 
     def test_tailed_grab_of_finished_task_is_clean(self):
         sess = self.session(('engine grab --title "finished work" --by claude | tail -30', GRAB_TAIL))
