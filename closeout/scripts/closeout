@@ -651,13 +651,16 @@ def check_outside_writes(sess, rep, repos_touched, canon_repos):
 # replace it with what Engine already records about the session:
 #   - follows: claim, grab, task new and submit make the calling T3 session
 #     follow the task with its inbox id (the `/api/hooks/<id>/` in every
-#     turn's hook context; `engine task follows`). That is an exact,
-#     per-session list of the tasks it took on.
+#     turn's hook context; `engine task follows`). Every entry is the
+#     session's own, but the list can be partial: `--no-follow` skips it,
+#     a follow can fail, and `task follows` returns only open follows.
 #   - events: claims and submits are events with actor, locus and time
-#     (`engine task show`), for sessions without a T3 inbox (Codex,
-#     terminal), bounded by the transcript's first and last timestamp.
-# Keep the transcript reading only to name what the session typed, and as
-# the fallback when neither record exists. The brain insight "closeout
+#     (`engine task show`), bounded by the transcript's first and last
+#     timestamp; the only record for sessions without a T3 inbox (Codex,
+#     terminal).
+# Take the union of both, and keep the transcript reading to name what the
+# session typed and to cover what neither record holds, not only for when
+# both are empty. The brain insight "closeout
 # checker: transcript shell-parsing for engine ids is a review tar pit" has
 # the background.
 
