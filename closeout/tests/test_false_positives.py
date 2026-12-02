@@ -113,6 +113,12 @@ class Base(unittest.TestCase):
         s.commands = [self.co.Command(c, 0.0, "/", output=o) for c, o in cmds]
         return s
 
+    def task_ids(self, sess):
+        """Every task id the checker would examine: what the session acted
+        on, plus what its grabs made."""
+        acted, _, calls = self.co.session_engine_ids(sess)
+        return acted | self.co.grab_tasks(calls, self.co.Report([]), "claude")
+
     def engine_items(self, sess):
         rep = self.co.Report([])
         self.co.check_engine(sess, rep, "claude")
@@ -124,9 +130,8 @@ class InboxIdIsNotATask(Base):
 
     def test_tailed_grab_does_not_claim_the_inbox(self):
         sess = self.session(("engine grab --title x --by claude --repo r | tail -30", GRAB_TAIL))
-        acted = self.co.session_engine_ids(sess)[0]
-        self.assertNotIn(INBOX, acted)
         items = self.engine_items(sess)
+        self.assertNotIn(INBOX, [i[1] for i in items])
         self.assertFalse([i for i in items if i[0] == "FAIL"], items)
 
     def test_grab_with_its_id_still_claims_the_task(self):
@@ -136,8 +141,6 @@ class InboxIdIsNotATask(Base):
                           "follow": {"inbox": INBOX}}, indent=1)
         out += "\n" + json.dumps({"id": TASK_DONE, "title": "finished work", "status": "done"}, indent=1)
         sess = self.session((f"engine grab --title x --by claude && engine task show {TASK_DONE[:8]}", out))
-        acted = self.co.session_engine_ids(sess)[0]
-        self.assertEqual(acted, {TASK_OPEN})
         items = self.engine_items(sess)
         self.assertIn("FAIL", [i[0] for i in items if i[1] == TASK_OPEN])
 
@@ -186,7 +189,7 @@ class InboxIdIsNotATask(Base):
         sess = self.session((f"engine task unfollow {TASK_DONE[:8]} --by claude; "
                              "engine grab --title a --by claude; engine grab --title b --by claude",
                              unfollow + "\n" + grab(TASK_OPEN) + "\n" + grab(OTHER)))
-        self.assertEqual(self.co.session_engine_ids(sess)[0], {TASK_OPEN, OTHER})  # unfollow acts on no claim
+        self.assertEqual(self.task_ids(sess), {TASK_OPEN, OTHER})  # unfollow acts on no claim
 
     def test_bare_and_full_grab_results_in_one_call_both_count(self):
         # Review round 5, F10.
@@ -195,6 +198,23 @@ class InboxIdIsNotATask(Base):
                              'engine grab --title "finished work" --by claude', TASK_OPEN + "\n" + full_done))
         items = self.engine_items(sess)
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_bare_ids_of_a_listing_are_not_the_grabs(self):
+        # Review round 6, F11: `engine mr list | jq -r '.[].id'` next to a grab.
+        self.set_db(tasks=[
+            {"id": TASK_DONE, "title": "finished work", "status": "done", "claimed_by": "claude"},
+            {"id": OTHER, "title": "theirs", "status": "in-review", "claimed_by": "someone-else"},
+        ], mrs=[{"id": OTHER_CHANGE, "task_id": OTHER, "status": "in-review", "reviewer_verdict": None}])
+        full_done = json.dumps({"ok": True, "task": TASK_DONE, "worktree": "/w/x"}, indent=1)
+        sess = self.session(("engine grab --title 'finished work' --by claude; engine mr list | jq -r '.[].id'",
+                             full_done + "\n" + OTHER_CHANGE + "\n" + OTHER + "\n"))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
+
+    def test_here_document_is_not_commands(self):
+        sess = self.session(("python3 - <<'EOF'\nx = 'engine grab --title \"$t\" --by claude'\nengine task claim deadbeef --by claude\nEOF\necho done", "done"))
+        acted, _, calls = self.co.session_engine_ids(sess)
+        self.assertEqual((acted, calls), (set(), []))
 
     def test_one_of_two_grabs_cut_off_is_found_by_title(self):
         full_done = json.dumps({"ok": True, "task": TASK_DONE, "worktree": "/w/x"}, indent=1)
@@ -213,6 +233,14 @@ class InboxIdIsNotATask(Base):
         sess = self.session(('engine grab "${grab_args[@]}" | tail -30', GRAB_TAIL))
         items = self.engine_items(sess)
         self.assertEqual([i[0] for i in items if i[1].startswith("grab@")], ["FAIL"], items)
+
+    def test_grab_without_required_options_is_no_grab(self):
+        # argparse refuses it even when `| head` hides the refusal.
+        sess = self.session(("engine grab --by x 2>&1 | head -3; engine grab --title 2>&1 | tail -1",
+                             "usage: engine grab [-h] --title TITLE --by BY\n"
+                             "engine grab: error: argument --title: expected one argument\n"))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
 
     def test_refused_grab_is_no_grab(self):
         out = "usage: engine grab [-h] --title TITLE --by BY\nengine grab: error: the following arguments are required: --by\n"
@@ -270,7 +298,7 @@ class InboxIdIsNotATask(Base):
     def test_hook_url_ids_are_never_tasks(self):
         out = f'{{"task": "{INBOX}"}}  http://h:3773/api/hooks/{INBOX}/tok'
         sess = self.session(("engine grab --title x --by claude", out))
-        acted = self.co.session_engine_ids(sess)[0]
+        acted = self.task_ids(sess)
         self.assertNotIn(INBOX, acted)
 
 
