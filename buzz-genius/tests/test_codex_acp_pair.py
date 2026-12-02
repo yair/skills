@@ -312,6 +312,22 @@ class Alerts(unittest.TestCase):
         self.assertEqual(self.state()["pair"], "ok")
         u.pair_smoke = real
 
+    def test_a_first_adapter_the_pair_rejects_fails_the_run(self):
+        u = self.u
+        os.unlink(f"{u.LIB}/codex-acp/current")
+        shutil.rmtree(f"{u.LIB}/codex-acp/old")
+        u.adapter_plan = lambda c, state: ("codex-acp absent -> new", "new")
+
+        def install(version):
+            os.makedirs(f"{u.LIB}/codex-acp/{version}")
+            return version
+        u.adapter_install = install
+        u.adapter_smoke = lambda ident: None
+        self.assertEqual(u.main(), 1)  # no adapter left: not a success
+        self.assertFalse(os.path.lexists(f"{u.LIB}/codex-acp/current"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("was not checked", self.sent[0][1])
+
     def test_a_sprig_the_pair_rejects_restarts_no_agent(self):
         u = self.u
         u.sprig_plan = lambda c, state: ("sprig old -> new", "latest", None)

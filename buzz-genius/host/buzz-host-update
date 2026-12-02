@@ -581,6 +581,9 @@ def main():
                        f"genius on this host reacts to mentions but never answers.\n\n{e}\n\n{now}\n")
             state["pair"] = "failing"
         if PAIR_ROLLBACKS:
+            # a rollback that leaves no working pair (one half failing, or
+            # absent because there was nothing to roll back to) fails the run
+            pair_failed = pair_failed or final != "works"
             notify(f"Buzz on {os.uname().nodename}: upgrade rolled back, the harness could not start the adapter",
                    "\n".join(PAIR_ROLLBACKS) + "\nIt will be tried again when upstream moves.\n\n"
                    f"The pair in place now {final}\n")
