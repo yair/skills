@@ -782,6 +782,33 @@ def split_segments(cmd):
     return [seg for seg in segs + inner if seg.strip()]
 
 
+def strip_fd_numbers(seg):
+    """Drop the fd number written against a redirection (`2>`, `1>&2`), and
+    only that: outside quotes, at the start of a word, directly before `<`
+    or `>`. `claim 11111111 >/dev/null` keeps its argument."""
+    out, quote, i = [], None, 0
+    while i < len(seg):
+        ch = seg[i]
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch == "\\":
+            out.append(seg[i:i + 2])
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote = ch
+        elif ch.isdigit() and (i == 0 or seg[i - 1].isspace() or seg[i - 1] in ";&|("):
+            j = i
+            while j < len(seg) and seg[j].isdigit():
+                j += 1
+            if seg[j:j + 1] in ("<", ">"):
+                i = j
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 REDIRECT_OPS = {">", ">>", ">|", "<", "<>", ">&", "<&", "&>", "&>>"}
 
 
@@ -792,7 +819,7 @@ def command_words(seg):
     the first pipe or control operator on (`| grep -- --help` is not an
     argument of the command before it). A subshell paren is skipped."""
     try:
-        lex = shlex.shlex(strip_comment(seg), posix=True, punctuation_chars=True)
+        lex = shlex.shlex(strip_fd_numbers(strip_comment(seg)), posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         lex.commenters = ""
         tokens = list(lex)
@@ -802,9 +829,7 @@ def command_words(seg):
     while i < len(tokens):
         tok = tokens[i]
         if tok in REDIRECT_OPS:
-            if words and words[-1].isdigit():  # the fd of `2>`
-                words.pop()
-            i += 2  # the operator and its target
+            i += 2  # the operator and its target (fd numbers are gone already)
             continue
         if tok and set(tok) <= set("()") and not words:
             i += 1  # a subshell opening the segment

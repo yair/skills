@@ -193,7 +193,16 @@ class InboxIdIsNotATask(Base):
         sess = self.session(('engine grab 2>&1 --title "open work" --by claude | jq -r .task', TASK_OPEN + "\n"))
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
 
+    def test_numeric_argument_before_a_redirection_stays(self):
+        # Review round 11, F21: whitespace separates it from `>`.
+        sess = self.session(("engine task claim 11111111 >/dev/null --by claude", ""))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
     def test_redirections_are_dropped_with_their_targets(self):
+        self.assertEqual(self.co.command_words("engine task claim 11111111 2>&1 >/dev/null --by c 1>&2"),
+                         ["engine", "task", "claim", "11111111", "--by", "c"])
+        self.assertEqual(self.co.command_words('engine grab --title "fix 2>1 bug" --by c'),
+                         ["engine", "grab", "--title", "fix 2>1 bug", "--by", "c"])
         sess = self.session((f"engine task claim 2>/dev/null {TASK_OPEN[:8]} --by claude", ""))
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
         self.assertEqual(self.co.command_words("engine grab 2>&1 --title 'a b' --by c >/tmp/x | tail"),
