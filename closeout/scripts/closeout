@@ -841,6 +841,23 @@ def command_words(seg):
     return words
 
 
+# Commands that run the rest of their words as a command.
+WRAPPERS = {"env", "time", "nohup", "command", "exec", "nice", "timeout", "stdbuf", "setsid", "sudo"}
+
+
+def engine_word(words):
+    """Index of `engine` as the command a segment runs, past variable
+    assignments and wrappers (`env A=1 engine`, `timeout 60 engine`), or
+    None."""
+    for i, wd in enumerate(words):
+        if os.path.basename(wd) == "engine":
+            return i
+        if not (re.match(r"[A-Za-z_]\w*=", wd) or wd in WRAPPERS or wd.startswith("-")
+                or re.fullmatch(r"\d+[smhd]?", wd)):
+            return None
+    return None
+
+
 def same_title(a, b):
     """Titles equal as engine stores them: it trims the one it is given."""
     return isinstance(a, str) and isinstance(b, str) and a.strip() == b.strip()
@@ -861,11 +878,12 @@ def session_engine_ids(sess):
             if w is None:
                 only_grabs = False
                 continue
-            if "engine" not in [os.path.basename(x) for x in w[:3]]:
+            at = engine_word(w)
+            if at is None:
                 if w and w[0] not in QUIET_BUILTINS and not all(re.match(r"[A-Za-z_]\w*=", x) for x in w):
                     only_grabs = False
                 continue
-            w = w[[os.path.basename(x) for x in w].index("engine") + 1:]
+            w = w[at + 1:]
             if not w:
                 continue
             if w[0] != "grab":
