@@ -234,6 +234,18 @@ class InboxIdIsNotATask(Base):
         sess = self.session((f"true | engine task claim {TASK_OPEN[:8]} --by claude", ""))
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
 
+    def test_clobber_redirection_is_not_a_pipe(self):
+        # Review round 17, F31.
+        full = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
+        sess = self.session(('2>|/dev/null engine grab --title "open work" --by claude', full))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
+    def test_grab_through_xargs_counts_its_result(self):
+        # Review round 17, F32: a result counts; a preview still doesn't block.
+        full = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
+        sess = self.session(("xargs engine grab --by claude --title <<< '\"open work\"'", full))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
     def test_claim_after_a_stderr_pipe_still_claims(self):
         sess = self.session((f"echo y |& engine task claim {TASK_OPEN[:8]} --by claude | tail -1", ""))
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])

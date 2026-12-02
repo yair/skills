@@ -854,7 +854,7 @@ def split_pipeline(seg):
             quote = None if ch == '"' else quote
         elif ch in "'\"":
             quote = ch
-        elif ch == "|":
+        elif ch == "|" and seg[i - 1:i] != ">":  # `>|` is a redirection
             stages.append("".join(cur))
             cur = []
             i += 2 if seg.startswith("|&", i) else 1
@@ -935,7 +935,7 @@ def session_engine_ids(sess):
         for m in INBOX_ID_RE.finditer(c.cmd + "\n" + c.output):
             inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
-        grabs, only_grabs = [], True
+        grabs, only_grabs, mentions_grab = [], True, False
         for seg, stage in ((seg, stage) for seg in split_segments(c.cmd)
                            for stage in enumerate(split_pipeline(seg))):
             k, stage = stage
@@ -961,7 +961,12 @@ def session_engine_ids(sess):
                 filed.update(ids[:1])
             elif w[0] == "task" and len(w) > 2 and w[1] in ENGINE_TASK_VERBS:
                 acted.add(w[2])
-            elif w[0] == "grab" and runs and not ("-h" in w or any(
+            elif w[0] == "grab" and not runs:
+                # `xargs engine grab ...` runs it, `echo engine grab ...`
+                # doesn't: its result counts if it printed one, but no
+                # title lookup.
+                mentions_grab = True
+            elif w[0] == "grab" and not ("-h" in w or any(
                     x.startswith("--") and len(x) > 2 and "--help".startswith(x)
                     and [o for o in GRAB_OPTIONS if o.startswith(x)] == ["--help"] for x in w)):
                 title, by = option(w, "--title", GRAB_OPTIONS), option(w, "--by", GRAB_OPTIONS)
@@ -978,7 +983,7 @@ def session_engine_ids(sess):
                 acted.add(w[2])
             elif w[0] == "repo" and len(w) > 3 and w[1] == "lock" and w[2] == "acquire" and "--task" in w:
                 acted.add(w[w.index("--task") + 1])
-        if grabs:
+        if grabs or mentions_grab:
             unrunnable = sum(k == "unrunnable" for _, _, k in grabs)
             grab_calls.append(GrabCall(
                 at=time.strftime("%H:%M", time.localtime(c.ts)) if c.ts else "?",
