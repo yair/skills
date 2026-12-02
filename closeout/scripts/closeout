@@ -657,13 +657,29 @@ NEW_TASK_RE = re.compile(r'"id":\s*"(' + UUID_RE.pattern[2:-2] + r')"')
 INBOX_ID_RE = re.compile(r'"inbox":\s*"(' + UUID_RE.pattern[2:-2] + r')"|/api/hooks/(' + UUID_RE.pattern[2:-2] + r')/')
 
 
-def option(words, name):
+def option(words, name, known=()):
+    """The value of a long option, as argparse reads it: `--name V`,
+    `--name=V`, or an unambiguous prefix of it among `known`."""
+    def means(key):
+        return key == name or (len(key) > 2 and name.startswith(key)
+                               and [o for o in known if o.startswith(key)] == [name])
     for i, wd in enumerate(words):
-        if wd == name and i + 1 < len(words):
-            return words[i + 1]
-        if wd.startswith(name + "="):
-            return wd[len(name) + 1:]
+        if not wd.startswith("--"):
+            continue
+        key, eq, val = wd.partition("=")
+        if means(key):
+            return val if eq else (words[i + 1] if i + 1 < len(words) else None)
     return None
+
+
+# engine grab's long options (`engine grab --help`), for argparse's prefixes.
+GRAB_OPTIONS = ("--affected-locus", "--body", "--by", "--genius", "--help", "--inbox", "--no-follow",
+                "--prepare-target", "--priority", "--project", "--repo", "--target-locus", "--title",
+                "--unclassified")
+# Builtins that print no ids: a tool call of only these and grabs can't hold
+# another command's bare ids.
+QUIET_BUILTINS = {"cd", "pushd", "popd", "export", "set", "true", ":", "unset", "umask"}
+LEADING_REDIRECT_RE = re.compile(r"""\s*\d*(?:&>>|&>|>>|>&|<&|>\||<>|>|<)\s*(?:'[^']*'|"[^"]*"|[^\s;&|()<>]+)""")
 
 
 def strip_comment(seg):
@@ -686,15 +702,21 @@ def command_words(seg):
     """The words of a segment's first simple command: no comment, and nothing
     from the first pipe or redirection on (`| grep -- --help` is not an
     argument of the command before it)."""
+    seg = strip_comment(seg)
+    while True:  # a subshell, or redirections, before the command
+        stripped = seg.lstrip().lstrip("(")
+        m = LEADING_REDIRECT_RE.match(stripped)
+        stripped = stripped[m.end():] if m else stripped
+        if stripped == seg:
+            break
+        seg = stripped
     try:
-        lex = shlex.shlex(strip_comment(seg), posix=True, punctuation_chars=True)
+        lex = shlex.shlex(seg, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         lex.commenters = ""
         words = list(lex)
     except ValueError:
         return None
-    while words and set(words[0]) <= set("("):  # a subshell opening the segment
-        words = words[1:]
     for i, wd in enumerate(words):
         if wd and set(wd) <= set("|&;<>()"):
             return words[:i]
@@ -715,32 +737,37 @@ def session_engine_ids(sess):
         for m in INBOX_ID_RE.finditer(c.cmd + "\n" + c.output):
             inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
-        grabs, unrunnable = [], 0
+        grabs, only_grabs = [], True
         for seg in re.split(r"&&|\|\||;|\n", HEREDOC_RE.sub("\n", c.cmd)):  # a here-document is data
             w = command_words(seg)
             if w is None:
+                only_grabs = False
                 continue
             if "engine" not in [os.path.basename(x) for x in w[:3]]:
+                if w and w[0] not in QUIET_BUILTINS:
+                    only_grabs = False
                 continue
             w = w[[os.path.basename(x) for x in w].index("engine") + 1:]
             if not w:
                 continue
+            if w[0] != "grab":
+                only_grabs = False
             if w[0] == "task" and len(w) > 2 and w[1] == "new":
                 ids = NEW_TASK_RE.findall(c.output) or [u for u in UUID_RE.findall(c.output) if u not in inboxes]
                 filed.update(ids[:1])
             elif w[0] == "task" and len(w) > 2 and w[1] in ENGINE_TASK_VERBS:
                 acted.add(w[2])
-            elif w[0] == "grab":
-                # --help makes no task, nor does a grab argparse must refuse:
-                # one with no --title or --by and no expansion to supply them.
-                expands = any(set("$`") & set(x) for x in w)
-                complete = option(w, "--title") is not None and option(w, "--by") is not None
-                if {"-h", "--help"} & set(w):
-                    pass
-                elif complete or expands:
-                    grabs.append(w)
+            elif w[0] == "grab" and not ("-h" in w or any(
+                    x.startswith("--") and len(x) > 2 and "--help".startswith(x)
+                    and [o for o in GRAB_OPTIONS if o.startswith(x)] == ["--help"] for x in w)):
+                title, by = option(w, "--title", GRAB_OPTIONS), option(w, "--by", GRAB_OPTIONS)
+                if literal(title) and literal(by):
+                    kind = "spelled"
+                elif (title is None or by is None) and not any(set("$`") & set(x) for x in w):
+                    kind = "unrunnable"  # argparse must refuse it: no task
                 else:
-                    unrunnable += 1
+                    kind = "opaque"  # an expansion supplies what it grabs
+                grabs.append((title, by, kind))
             elif w[0] in ("submit", "enter") and len(w) > 1:
                 acted.add(w[1])
             elif w[0] == "worktree" and len(w) > 2 and w[1] == "new":
@@ -748,26 +775,31 @@ def session_engine_ids(sess):
             elif w[0] == "repo" and len(w) > 3 and w[1] == "lock" and w[2] == "acquire" and "--task" in w:
                 acted.add(w[w.index("--task") + 1])
         if grabs:
+            unrunnable = sum(k == "unrunnable" for _, _, k in grabs)
             grab_calls.append(GrabCall(
                 at=time.strftime("%H:%M", time.localtime(c.ts)) if c.ts else "?",
-                grabs=[(option(w, "--title"), option(w, "--by")) for w in grabs],
+                grabs=[g for g in grabs if g[2] != "unrunnable"],
                 # refusals beyond those of the grabs already set aside
                 refused=max(0, len(GRAB_REFUSED_RE.findall(c.output)) - unrunnable),
-                ids=set(GRAB_RESULT_RE.findall(c.output)) - inboxes))
+                ids=set(GRAB_RESULT_RE.findall(c.output)) - inboxes,
+                bare={ln.strip() for ln in c.output.splitlines()
+                      if UUID_RE.fullmatch(ln.strip()) and ln.strip() not in inboxes} if only_grabs else set()))
     acted = {a for a in acted if SHORT_ID_RE.match(a) and a not in inboxes}
     return acted, filed - acted, grab_calls
 
 
 @dataclass
 class GrabCall:
-    """One tool call's `engine grab`s and what came back: `ids` are results
-    in grab's own shape ("task", then "worktree"). A bare id, as
-    `| jq -r .task` prints, is not taken: another command in the same call
-    may print bare ids too, so such a grab is found by its title instead."""
+    """One tool call's `engine grab`s (title, by, kind) and what came back:
+    `ids` are results in grab's own shape ("task", then "worktree"). `bare`
+    are lines holding only a UUID, as `| jq -r .task` prints, taken only
+    when the call ran nothing but grabs (and quiet builtins): otherwise
+    another command may have printed them, and grabs are found by title."""
     at: str
     grabs: list
     refused: int
     ids: set
+    bare: set = field(default_factory=set)
 
 
 def same_actor(a, b):
@@ -788,13 +820,15 @@ def grab_tasks(calls, rep):
     out, open_tasks = set(), None
     for call in calls:
         found = set(call.ids)
+        if len(found) < len(call.grabs) and len(call.bare) <= len(call.grabs):
+            found |= call.bare
         out |= found
         if len(found) >= len(call.grabs) - call.refused:
             continue
         if open_tasks is None:
             open_tasks = engine_json("task", "list")
-        for title, by in call.grabs:
-            if not (literal(title) and literal(by)) or open_tasks is None:
+        for title, by, kind in call.grabs:
+            if kind != "spelled" or open_tasks is None:
                 rep.add("FAIL", "engine", f"grab@{call.at}",
                         f"engine grab at {call.at}: its task id is not in the output and "
                         + ("engine task list failed" if open_tasks is None else "its --title/--by are not spelled out"),

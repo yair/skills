@@ -156,10 +156,37 @@ class InboxIdIsNotATask(Base):
         items = self.engine_items(sess)
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
 
-    def test_filtered_grab_with_unspelled_title_blocks(self):
-        sess = self.session(('engine grab --title "$title" --by claude | jq -r .task', TASK_OPEN + "\n"))
+    def test_filtered_grab_alone_in_its_call_is_read_by_its_bare_id(self):
+        # Review round 8, F16: nothing else in the call could print an id.
+        for tid, level in ((TASK_OPEN, "FAIL"), (TASK_DONE, "OK")):
+            sess = self.session(('cd /w && engine grab --title "$title" --by claude | jq -r .task', tid + "\n"))
+            items = self.engine_items(sess)
+            self.assertIn((level, tid), [(i[0], i[1]) for i in items])
+            self.assertFalse([i for i in items if i[1].startswith("grab@")], items)
+
+    def test_filtered_unspelled_grab_beside_a_listing_blocks(self):
+        sess = self.session(('engine grab --title "$title" --by claude | jq -r .task; '
+                             "engine mr list | jq -r '.[].id'", TASK_OPEN + "\n" + OTHER_CHANGE + "\n"))
         items = self.engine_items(sess)
         self.assertIn("FAIL", [i[0] for i in items if i[1].startswith("grab@")], items)
+
+    def test_abbreviated_options_still_claim(self):
+        # Review round 8, F14: argparse takes unambiguous prefixes.
+        full = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
+        sess = self.session(('engine grab --titl "open work" --by claude', full))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+        sess = self.session(('engine grab --ti "open work" --by claude | tail -30', GRAB_TAIL))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+        sess = self.session(("engine grab --hel", "usage: engine grab [-h] --title TITLE --by BY"))
+        self.assertFalse([i for i in self.engine_items(sess) if i[0] == "FAIL"])
+
+    def test_leading_redirection_is_not_the_command(self):
+        # Review round 8, F15.
+        for cmd in (f"2>&1 engine task claim {TASK_OPEN[:8]} --by claude",
+                    f">/tmp/x 2>&1 engine task claim {TASK_OPEN[:8]} --by claude | tail -1",
+                    f"( 2>/dev/null engine task claim {TASK_OPEN[:8]} --by claude )"):
+            sess = self.session((cmd, ""))
+            self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)], cmd)
 
     def test_grab_with_a_comment_mentioning_help_still_claims(self):
         # Review round 3, F5: a shell comment is not an argument.
