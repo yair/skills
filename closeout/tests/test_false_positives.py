@@ -205,8 +205,26 @@ class InboxIdIsNotATask(Base):
                          ['engine grab --title "Fix; tidy && go" --by c', ' echo x'])
         self.assertEqual(sp("engine grab \\\n  --title a \\\n  --by c"), ["engine grab    --title a    --by c"])
         self.assertEqual([x.strip() for x in sp('T=$(engine grab --title a --by c | jq -r .task) && echo "$T"')],
-                         ["T=", "engine grab --title a --by c | jq -r .task)", 'echo "$T"'])
+                         ["T=$(engine grab --title a --by c | jq -r .task)", 'echo "$T"', "engine grab --title a --by c | jq -r .task"])
         self.assertEqual(sp("echo 'a;b $(x)'; y 2>&1 &"), ["echo 'a;b $(x)'", " y 2>&1 "])
+        # review round 10: a substitution inside a quoted argument, and an
+        # apostrophe in a comment
+        self.assertEqual(sp('engine grab --title "Update $(printf docs; true)" --by c'),
+                         ['engine grab --title "Update $(printf docs; true)" --by c', "printf docs", " true"])
+        self.assertEqual(sp("# Don't create a duplicate\nengine task claim 1111 --by c # it's mine"),
+                         ["engine task claim 1111 --by c "])
+        self.assertEqual(sp("echo `engine task show x`; y"), ["echo `engine task show x`", " y", "engine task show x"])
+
+    def test_substitution_in_a_quoted_title_keeps_the_grab(self):
+        # Review round 10, F19.
+        full = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
+        sess = self.session(('engine grab --title "Update $(printf docs)" --by claude', full))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
+    def test_apostrophe_in_a_comment_hides_nothing(self):
+        # Review round 10, F20.
+        sess = self.session((f"# Don't create a duplicate task\nengine task claim {TASK_OPEN[:8]} --by claude", ""))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
 
     def test_grab_forms_agents_write_still_claim(self):
         full = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)

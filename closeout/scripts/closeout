@@ -698,13 +698,42 @@ def strip_comment(seg):
     return seg
 
 
+def _substitution_end(cmd, i):
+    """Index just past the `)` closing the `$(` at i (or len(cmd))."""
+    depth, quote, j = 1, None, i + 2
+    while j < len(cmd):
+        ch = cmd[j]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            j += 1
+        elif quote == '"':
+            if cmd.startswith("$(", j):
+                j = _substitution_end(cmd, j)
+                continue
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif cmd.startswith("$(", j):
+            depth += 1
+            j += 1
+        elif ch == ")":
+            depth -= 1
+            if not depth:
+                return j + 1
+        j += 1
+    return len(cmd)
+
+
 def split_segments(cmd):
-    """Split a shell command into the pieces that each start a command: at
-    unquoted `;`, `&&`, `||`, `&` and newlines, and at command substitutions
-    (`$(`, backticks; not inside single quotes). Line continuations are
-    joined first; here-document bodies are dropped (they are data)."""
+    """Split a shell command into the pieces that each run a command: at
+    `;`, `&&`, `||`, `&` and newlines outside quotes, with comments and
+    here-document bodies dropped and line continuations joined. A command
+    substitution (`$(...)`, backticks) stays whole inside its command, so a
+    quoted argument holding one is still one word, and its body is split
+    into commands of its own."""
     cmd = HEREDOC_RE.sub("\n", cmd.replace("\\\n", " "))
-    segs, cur, quote, i = [], [], None, 0
+    segs, inner, cur, quote, i = [], [], [], None, 0
     while i < len(cmd):
         ch, two = cmd[i], cmd[i:i + 2]
         if quote == "'":
@@ -712,11 +741,21 @@ def split_segments(cmd):
             quote = None if ch == "'" else quote
         elif ch == "\\":
             cur.append(cmd[i:i + 2])
-            i += 1
-        elif two == "$(" or ch == "`":
-            segs.append("".join(cur))
-            cur = []
-            i += len(two) if two == "$(" else 1
+            i += 2
+            continue
+        elif two == "$(":
+            end = _substitution_end(cmd, i)
+            body = cmd[i + 2:end - 1] if cmd[end - 1:end] == ")" else cmd[i + 2:end]
+            inner += split_segments(body)
+            cur.append(cmd[i:end])
+            i = end
+            continue
+        elif ch == "`":
+            end = cmd.find("`", i + 1)
+            end = len(cmd) if end < 0 else end
+            inner += split_segments(cmd[i + 1:end])
+            cur.append(cmd[i:end + 1])
+            i = end + 1
             continue
         elif quote == '"':
             cur.append(ch)
@@ -724,6 +763,10 @@ def split_segments(cmd):
         elif ch in "'\"":
             cur.append(ch)
             quote = ch
+        elif ch == "#" and (not cur or cur[-1][-1:].isspace() or cur[-1][-1:] in ";&|()"):
+            end = cmd.find("\n", i)  # a comment, to the end of the line
+            i = len(cmd) if end < 0 else end
+            continue
         elif two in ("&&", "||"):
             segs.append("".join(cur))
             cur = []
@@ -736,7 +779,7 @@ def split_segments(cmd):
             cur.append(ch)
         i += 1
     segs.append("".join(cur))
-    return [seg for seg in segs if seg.strip()]
+    return [seg for seg in segs + inner if seg.strip()]
 
 
 REDIRECT_OPS = {">", ">>", ">|", "<", "<>", ">&", "<&", "&>", "&>>"}
