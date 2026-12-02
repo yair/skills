@@ -308,7 +308,11 @@ def pair_smoke():
     if FAIL == "pair":
         raise PairError("test: pair smoke failure requested")
     with tempfile.TemporaryDirectory(prefix="buzz-pair-") as home:
-        env = {"PATH": f"{BIN}:/usr/local/bin:/usr/bin:/bin", "HOME": home, "NO_COLOR": "1"}
+        # the updater's own environment, as for the adapter's other checks (node
+        # may be on a PATH entry of its own), with the kit's bin first and a
+        # throwaway HOME so no Codex state is read or written
+        env = dict(os.environ, PATH=f"{BIN}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                   HOME=home, NO_COLOR="1")
         try:
             r = run([f"{BIN}/buzz-acp", "auth-methods", "--agent-command", f"{BIN}/codex-acp",
                      "--agent-args=", "--json"], env=env, cwd=home, timeout=120)

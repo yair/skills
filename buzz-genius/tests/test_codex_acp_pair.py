@@ -163,6 +163,21 @@ class Pair(unittest.TestCase):
                            + '/codex-acp" ] && echo \'{"methods": []}\'')
         self.u.pair_smoke()
 
+    def test_pair_keeps_the_updaters_path_and_a_throwaway_home(self):
+        out = os.path.join(self.root, "env.txt")
+        self.fake_buzz_acp(f'printf "%s\\n%s\\n" "$PATH" "$HOME" > {out}; echo \'{{"methods": []}}\'')
+        path = os.environ.get("PATH")
+        os.environ["PATH"] = "/opt/node/bin:/usr/bin:/bin"
+        try:
+            self.u.pair_smoke()
+        finally:
+            os.environ["PATH"] = path
+        with open(out) as f:
+            seen_path, seen_home = f.read().splitlines()
+        self.assertEqual(seen_path, f"{self.u.BIN}:/opt/node/bin:/usr/bin:/bin")
+        self.assertNotEqual(seen_home, os.environ.get("HOME"))
+        self.assertFalse(os.path.exists(seen_home))  # removed afterwards
+
     def test_pair_fails_on_the_initialize_error(self):
         self.fake_buzz_acp('echo "Error: agent initialize failed: Agent reported error (code -32602): '
                            'Invalid params" >&2; exit 1')
