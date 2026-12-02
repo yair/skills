@@ -4,6 +4,7 @@ Hermetic: a temporary HOME, a fake `engine` on PATH, no network. Run from the
 skill directory:  python3 -B -m unittest discover -s tests
 """
 
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -38,6 +39,8 @@ def find(kind, key):
 if a[:2] == ["task", "show"]: find("tasks", a[2])
 elif a[:2] == ["mr", "show"]: find("mrs", a[2])
 elif a[:2] == ["mr", "list"]: print(json.dumps(db["mrs"]))
+elif a[:2] == ["task", "list"]:
+    print(json.dumps([t for t in db["tasks"] if t["status"] not in ("done", "abandoned")]))
 elif a[:3] == ["repo", "lock", "status"]: print(json.dumps({"locks": []}))
 else: sys.exit(2)
 '''
@@ -119,23 +122,37 @@ class InboxIdIsNotATask(Base):
 
     def test_tailed_grab_does_not_claim_the_inbox(self):
         sess = self.session(("engine grab --title x --by claude --repo r | tail -30", GRAB_TAIL))
-        acted, _, guessed = self.co.session_engine_ids(sess)
+        acted = self.co.session_engine_ids(sess)[0]
         self.assertNotIn(INBOX, acted)
         items = self.engine_items(sess)
         self.assertFalse([i for i in items if i[0] == "FAIL"], items)
 
     def test_grab_with_its_id_still_claims_the_task(self):
-        out = json.dumps({"ok": True, "id": TASK_OPEN, "follow": {"inbox": INBOX}}, indent=1)
-        sess = self.session(("engine grab --title x --by claude", out))
-        acted, _, _ = self.co.session_engine_ids(sess)
+        # grab's real shape ("task", not "id"), followed in the same command
+        # by a `task show` of another, done task (review finding F1).
+        out = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x",
+                          "follow": {"inbox": INBOX}}, indent=1)
+        out += "\n" + json.dumps({"id": TASK_DONE, "title": "finished work", "status": "done"}, indent=1)
+        sess = self.session((f"engine grab --title x --by claude && engine task show {TASK_DONE[:8]}", out))
+        acted = self.co.session_engine_ids(sess)[0]
         self.assertEqual(acted, {TASK_OPEN})
         items = self.engine_items(sess)
         self.assertIn("FAIL", [i[0] for i in items if i[1] == TASK_OPEN])
 
+    def test_tailed_grab_of_open_task_is_found_by_title(self):
+        sess = self.session(('engine grab --title "open work" --by claude | tail -30', GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_tailed_grab_of_finished_task_is_clean(self):
+        sess = self.session(('engine grab --title "finished work" --by claude | tail -30', GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
+
     def test_hook_url_ids_are_never_tasks(self):
-        out = f'{{"id": "{INBOX}"}}  http://h:3773/api/hooks/{INBOX}/tok'
+        out = f'{{"task": "{INBOX}"}}  http://h:3773/api/hooks/{INBOX}/tok'
         sess = self.session(("engine grab --title x --by claude", out))
-        acted, _, _ = self.co.session_engine_ids(sess)
+        acted = self.co.session_engine_ids(sess)[0]
         self.assertNotIn(INBOX, acted)
 
 
@@ -183,36 +200,81 @@ class RealEngineWorkStillBlocks(Base):
 
 
 class Processes(Base):
-    """Case 3 and A3, process side: real children of this test process."""
+    """Case 3 and A3, process side: real processes."""
 
-    def spawn(self, script):
-        p = subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True,
+    def spawn(self, argv, preexec_fn=None):
+        # close_fds would close the launcher's fds 3 and 4 after preexec_fn;
+        # every other fd here is close-on-exec anyway.
+        p = subprocess.Popen(argv, start_new_session=True, preexec_fn=preexec_fn, close_fds=preexec_fn is None,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: (p.kill(), p.wait()))
+        def stop():
+            try:
+                os.killpg(p.pid, 9)  # its own session: the shell and its children
+            except ProcessLookupError:
+                pass
+            p.wait()
+        self.addCleanup(stop)
         return p.pid
 
-    def procs(self):
+    def launch_like_t3(self, script):
+        """Run T3's launcher script as T3 does: `sh -c SCRIPT t3-claude CWD
+        AGENT...`, with the handshake on fd 4 and the watchdog's pipe on fd 3.
+        The launched pid execs into the stand-in agent (sleep), and the forked
+        watchdog stays its child with the launcher's argv. It runs in its own
+        session, so the watchdog's `kill -TERM 0` reaches only its group: when
+        the test ends, closing fd 3 makes it stop the stand-in agent."""
+        r3, w3 = os.pipe()
+        r4, w4 = os.pipe()
+        os.write(w4, b"go\n")
+        os.close(w4)
+
+        def fds():
+            # Move both ends clear of 3 and 4 first: either may already sit
+            # there, and dup2 onto itself would keep close-on-exec.
+            hi3, hi4 = fcntl.fcntl(r3, fcntl.F_DUPFD, 10), fcntl.fcntl(r4, fcntl.F_DUPFD, 10)
+            os.dup2(hi3, 3)
+            os.dup2(hi4, 4)
+        pid = self.spawn(["/bin/sh", "-c", script, "t3-claude", self.tmp.name, "sleep", "30"], fds)
+        os.close(r3)
+        os.close(r4)
+        self.addCleanup(os.close, w3)
+        for _ in range(50):
+            time.sleep(0.05)
+            kids = [k for k in self.co.descendants(pid)]
+            if kids:
+                return pid, kids[0]
+        self.fail("launcher forked no watchdog")
+
+    def procs(self, harness):
         time.sleep(0.2)
         rep = self.co.Report([])
-        self.co.check_processes(self.co.Session("claude", "s", "s"), rep, os.getpid())
-        return {i.key for i in rep.items if i.level == "FAIL"}
+        self.co.check_processes(self.co.Session("claude", "s", "s"), rep, harness)
+        return {i.key for i in rep.items if i.level == "FAIL"}, rep
 
     def test_t3_watchdog_is_not_a_job(self):
-        # The watchdog text is never reached: `exit` comes first.
-        a = self.spawn("sleep 30\nexit 0\n" + WATCH_0113)
-        b = self.spawn("sleep 30\nexit 0\n" + WATCH_012)
-        self.assertFalse(self.procs() & {f"pid:{a}", f"pid:{b}"})
+        for script in (WATCH_0113, WATCH_012):
+            agent, watchdog = self.launch_like_t3(script)
+            fails, rep = self.procs(agent)
+            self.assertNotIn(f"pid:{watchdog}", fails)
+            self.assertIn("OK", [i.level for i in rep.items])
 
     def test_matcher(self):
-        me = os.getpid()
-        pid = self.spawn("sleep 30\nexit 0\n" + WATCH_0113)
-        time.sleep(0.1)
-        self.assertTrue(self.co.t3_group_watch(pid, ["/bin/sh", "-c", WATCH_0113], me))
-        self.assertFalse(self.co.t3_group_watch(pid, ["/bin/sh", "-c", "sleep 30"], me))
+        agent, watchdog = self.launch_like_t3(WATCH_0113)
+        self.assertTrue(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", WATCH_0113, "t3-claude"], agent))
+        self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", WATCH_0113, "x"], agent))
+        self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", "sleep 30"], agent))
+        self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", WATCH_0113, "t3-claude"], os.getpid()))
+
+    def test_job_quoting_the_watchdog_still_fails(self):
+        # Review finding F2: the watchdog's text as data in an ordinary job.
+        pid = self.spawn(["/bin/sh", "-c", "cat >/dev/null <<'X'\n" + WATCH_0113 + "\nX\nsleep 30; true"])
+        self.assertIn(f"pid:{pid}", self.procs(os.getpid())[0])
+        pid = self.spawn(["/bin/sh", "-c", "sleep 30\nexit 0\n" + WATCH_0113, "t3-claude"])
+        self.assertIn(f"pid:{pid}", self.procs(os.getpid())[0])
 
     def test_background_job_still_fails(self):
-        pid = self.spawn("sleep 30; true")
-        self.assertIn(f"pid:{pid}", self.procs())
+        pid = self.spawn(["/bin/sh", "-c", "sleep 30; true"])
+        self.assertIn(f"pid:{pid}", self.procs(os.getpid())[0])
 
 
 if __name__ == "__main__":
