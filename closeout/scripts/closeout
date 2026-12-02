@@ -46,8 +46,11 @@ BENIGN_WRITE_ROOTS = [
 
 ENGINE_TASK_VERBS = {"claim", "release", "receipt", "revise", "edit", "comment", "set-auto",
                      "abandon", "link", "set-blocked-on", "set-priority", "checkpoint"}
-OPEN_MR_STATES = {"open", "in-review", "changes-requested", "returned", "approved",
-                  "land-failed", "landing"}
+# Engine's terminal change states (TERMINAL_MR_STATUSES in engine); every
+# other state is a change still in flight, landed-unpushed and push-failed
+# included.
+TERMINAL_MR_STATES = {"landed", "abandoned"}
+PUSH_PENDING_STATES = {"landed-unpushed", "push-failed"}
 
 
 # --------------------------------------------------------------------------
@@ -1094,7 +1097,7 @@ def check_engine(sess, rep, actor):
         tasks.append(t)
         full, title = t["id"], t["title"][:70]
         mine = [m for m in mrs if m.get("task_id") == full]
-        live = [m for m in mine if m.get("status") in OPEN_MR_STATES]
+        live = [m for m in mine if m.get("status") and m.get("status") not in TERMINAL_MR_STATES]
         if t["status"] in ("done", "abandoned"):
             rep.add("OK", "engine", full, f"task {full[:8]} {t['status']}: {title}")
             continue
@@ -1104,6 +1107,10 @@ def check_engine(sess, rep, actor):
                 rep.add("AUTO", "engine", mid,
                         f"MR {mid[:8]} (task {full[:8]}) is approved but not landed",
                         f"engine mr land {mid} --by {actor or 'ACTOR'}")
+            elif st in PUSH_PENDING_STATES:
+                rep.add("FAIL", "engine", mid,
+                        f"MR {mid[:8]} (task {full[:8]}) is {st}: landed but its required push is not reconciled: {title}",
+                        f"wait for engine to reconcile the push (engine mr show {mid}), or --ack it deliberately")
             elif st in ("changes-requested", "returned", "land-failed"):
                 rep.add("FAIL", "engine", mid, f"MR {mid[:8]} (task {full[:8]}) is {st}: {title}",
                         f"engine mr read {mid}  — fix and refresh, or abandon")

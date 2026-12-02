@@ -503,6 +503,20 @@ class ChangeIdResolvesThroughItsTask(Base):
         items = [i for i in self.engine_items(sess) if i[1] == TASK_DONE]
         self.assertEqual(len(items), 1, items)
 
+    def test_change_awaiting_its_push_blocks(self):
+        # Review round 19, F35: whoever holds the task.
+        for st in ("landed-unpushed", "push-failed"):
+            self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None}],
+                        mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": st}])
+            sess = self.session(("engine submit 97623d1a --by claude", ""))
+            self.assertIn("FAIL", [i[0] for i in self.engine_items(sess)], st)
+
+    def test_change_awaiting_its_push_is_named(self):
+        self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None}],
+                    mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": "landed-unpushed"}])
+        sess = self.session(("engine submit 97623d1a --by claude", ""))
+        self.assertIn(("FAIL", CHANGE), [(i[0], i[1]) for i in self.engine_items(sess)])
+
     def test_change_of_open_task_still_blocks(self):
         self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-progress", "claimed_by": "claude"}],
                     mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": "in-review", "reviewer_verdict": None}])
