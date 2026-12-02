@@ -40,7 +40,7 @@ def find(kind, key):
     print(json.dumps(hits[0]))
 if a[:2] == ["task", "show"]: find("tasks", a[2])
 elif a[:2] == ["mr", "show"]: find("mrs", a[2])
-elif a[:2] == ["mr", "list"]: print(json.dumps(db["mrs"]))
+elif a[:2] == ["mr", "list"]: print(json.dumps([m for m in db["mrs"] if not m.get("hidden_from_list")]))
 elif a[:2] == ["task", "list"]:
     print(json.dumps([t for t in db["tasks"] if t["status"] not in ("done", "abandoned")]))
 elif a[:3] == ["repo", "lock", "status"]: print(json.dumps({"locks": []}))
@@ -505,11 +505,32 @@ class ChangeIdResolvesThroughItsTask(Base):
 
     def test_change_awaiting_its_push_blocks(self):
         # Review round 19, F35: whoever holds the task.
-        for st in ("landed-unpushed", "push-failed"):
-            self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None}],
-                        mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": st}])
+        self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None}],
+                    mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": "landed-unpushed"}])
+        sess = self.session(("engine submit 97623d1a --by claude", ""))
+        self.assertIn("FAIL", [i[0] for i in self.engine_items(sess)])
+
+    def test_landed_change_whose_push_failed_blocks(self):
+        self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None,
+                            "events": [{"action": "mr-landed", "detail": {"mr": CHANGE}},
+                                       {"action": "push-failed", "detail": {"mr": CHANGE}}]}],
+                    mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": "landed", "hidden_from_list": True}])
+        sess = self.session(("engine submit 97623d1a --by claude", ""))
+        self.assertIn("FAIL", [i[0] for i in self.engine_items(sess)])
+
+    def test_landed_change_whose_push_failed_blocks_until_reconciled(self):
+        # Review round 20, F36: `landed`, but its latest publication event
+        # is push-failed. `mr list` omits landed rows; `mr show` has it.
+        failed = {"action": "push-failed", "detail": {"mr": CHANGE}}
+        for events, blocks in (([{"action": "mr-landed", "detail": {"mr": CHANGE}}, failed], True),
+                               ([failed, {"action": "pushed", "detail": {"mr": CHANGE}}], False),
+                               ([failed, {"action": "mr-landed", "detail": {"mr": CHANGE, "settled": "x"}}], False)):
+            self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None,
+                                "events": events}],
+                        mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": "landed", "hidden_from_list": True}])
             sess = self.session(("engine submit 97623d1a --by claude", ""))
-            self.assertIn("FAIL", [i[0] for i in self.engine_items(sess)], st)
+            fails = [i for i in self.engine_items(sess) if i[0] == "FAIL"]
+            self.assertEqual(bool(fails), blocks, (events, fails))
 
     def test_change_awaiting_its_push_is_named(self):
         self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None}],

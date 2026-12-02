@@ -1065,6 +1065,21 @@ def grab_tasks(calls, rep):
     return out
 
 
+def failed_pushes(task):
+    """Changes of a task whose landing push failed and isn't reconciled:
+    engine's own reading (_unresolved_landing_push_repos) of the events a
+    task show returns. A change's latest pushed, push-failed or mr-landed
+    event decides; a later pushed, or an mr-landed that settles it, clears
+    it. Whether the repository requires the push isn't visible here, so
+    every failed push counts."""
+    latest = {}
+    for e in task.get("events") or []:
+        d = e.get("detail") or {}
+        if e.get("action") in ("pushed", "push-failed", "mr-landed") and d.get("mr"):
+            latest[str(d["mr"])] = e["action"]  # events come oldest first
+    return [mid for mid, action in latest.items() if action == "push-failed"]
+
+
 def check_engine(sess, rep, actor):
     if not have("engine"):
         rep.add("INFO", "engine", "engine", "engine CLI not installed here; engine checks skipped")
@@ -1098,6 +1113,11 @@ def check_engine(sess, rep, actor):
         full, title = t["id"], t["title"][:70]
         mine = [m for m in mrs if m.get("task_id") == full]
         live = [m for m in mine if m.get("status") and m.get("status") not in TERMINAL_MR_STATES]
+        unpushed = [mid for mid in failed_pushes(t) if not any(m["id"] == mid for m in live)]
+        for mid in unpushed:
+            rep.add("FAIL", "engine", mid,
+                    f"MR {mid[:8]} (task {full[:8]}) landed, but its push failed and is not reconciled: {title}",
+                    f"wait for engine to reconcile the push (engine mr show {mid}), or --ack it deliberately")
         if t["status"] in ("done", "abandoned"):
             rep.add("OK", "engine", full, f"task {full[:8]} {t['status']}: {title}")
             continue
