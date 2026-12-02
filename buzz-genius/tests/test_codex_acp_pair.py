@@ -191,7 +191,7 @@ class Alerts(unittest.TestCase):
             os.makedirs(f"{u.LIB}/{comp}/old")
             os.symlink("old", f"{u.LIB}/{comp}/current")
         self.sent = []
-        u.notify = lambda subject, body: self.sent.append(subject)
+        u.notify = lambda subject, body: self.sent.append((subject, body))
         u.sprig_plan = lambda c, state: ("sprig: nothing new", None, None)
         u.adapter_plan = lambda c, state: ("codex-acp: nothing new", None)
         u.FAIL = "pair"
@@ -209,7 +209,7 @@ class Alerts(unittest.TestCase):
     def test_a_failing_pair_alerts_once_and_not_as_a_generic_failure(self):
         for _ in range(4):
             self.assertEqual(self.u.main(), 1)
-        self.assertEqual(self.sent, ["Buzz on %s: geniuses cannot start their agent" % os.uname().nodename])
+        self.assertEqual([s for s, _ in self.sent], ["Buzz on %s: geniuses cannot start their agent" % os.uname().nodename])
         self.assertEqual(self.state()["failures"], 0)
         self.u.FAIL = ""
         self.u.pair_smoke = lambda: None
@@ -227,9 +227,33 @@ class Alerts(unittest.TestCase):
         u.adapter_smoke = lambda ident: None
         self.assertEqual(u.main(), 1)
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("failed its smoke check, rolled back to old", self.sent[0])
+        self.assertIn("failed its smoke check, rolled back to old", self.sent[0][0])
+        self.assertIn("does not initialize either", self.sent[0][1])  # forced: the old pair fails too
         self.assertEqual(os.readlink(f"{u.LIB}/codex-acp/current"), "old")
         self.assertEqual(self.state()["refused"], {"codex-acp": "new"})
+        self.assertEqual(self.state()["pair"], "failing")
+        u.adapter_plan = lambda c, state: ("codex-acp new already failed here", None)  # as `refused` makes it
+        self.assertEqual(u.main(), 1)  # the next day, still failing: no second alert
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_rollback_to_a_working_pair_says_nothing_more(self):
+        u = self.u
+        u.adapter_plan = lambda c, state: ("codex-acp old -> new", "new")
+
+        def install(version):
+            os.makedirs(f"{u.LIB}/codex-acp/{version}")
+            return version
+        u.adapter_install = install
+        u.adapter_smoke = lambda ident: None
+        u.FAIL = ""
+        real = u.pair_smoke
+        u.pair_smoke = lambda: (_ for _ in ()).throw(u.PairError("new pair broken")) \
+            if os.readlink(f"{u.LIB}/codex-acp/current") == "new" else True
+        self.assertEqual(u.main(), 0)
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn("either", self.sent[0][1])
+        self.assertEqual(self.state()["pair"], "ok")
+        u.pair_smoke = real
 
 
 class SameCommit(unittest.TestCase):

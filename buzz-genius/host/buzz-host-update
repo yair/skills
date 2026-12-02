@@ -296,10 +296,11 @@ def pair_smoke():
     """sprig's own initialize against the adapter, as an agent spawn sends it:
     `buzz-acp auth-methods` starts codex-acp through the same link, initializes
     it and lists its login methods. No relay, key or model is involved. Not
-    until both are installed: on a first install sprig comes before the adapter."""
+    until both are installed (on a first install sprig comes before the
+    adapter). -> whether it checked; raises PairError on a failure."""
     if not (current("sprig") and current("codex-acp")):
         log("pair: not both installed yet; not checked")
-        return
+        return False
     if FAIL == "pair":
         raise PairError("test: pair smoke failure requested")
     with tempfile.TemporaryDirectory(prefix="buzz-pair-") as home:
@@ -316,6 +317,7 @@ def pair_smoke():
     if not ok:
         raise PairError("buzz-acp could not initialize codex-acp (`buzz-acp auth-methods`): "
                         f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
+    return True
 
 
 # --- the Codex ACP adapter -------------------------------------------------
@@ -478,12 +480,21 @@ def upgrade(comp, c, state):
                 os.unlink(f"{LIB}/{comp}/current")
                 what = "nothing to roll back to; removed"
             shutil.rmtree(f"{LIB}/{comp}/{ident}", ignore_errors=True)
+            after = ""
+            if isinstance(e, PairError):
+                # This is the pair's alert for this run: say whether what is
+                # in place now works, and let the end-of-run check stay quiet.
+                try:
+                    if pair_smoke():
+                        state["pair"] = "ok"
+                except PairError as e2:
+                    state["pair"] = "failing"
+                    after = ("\nThe pair in place now does not initialize either, so the geniuses on this "
+                             f"host cannot answer:\n\n{e2}\n")
             notify(f"Buzz on {os.uname().nodename}: {comp} {ident} failed its smoke check, {what}",
                    f"{reason}\n{comp} {ident} was installed and switched in, then failed:\n\n{e}\n\n{what}.\n"
-                   "It will be tried again when upstream moves.\n")
+                   "It will be tried again when upstream moves.\n" + after)
             state.setdefault("refused", {})[comp] = tarball if comp == "sprig" else ident
-            if isinstance(e, PairError):
-                state["pair"] = "failing"  # notified just now; the end-of-run check stays quiet
             return
     if comp == "sprig":
         state["sprig_tarball_sha256"] = tarball
