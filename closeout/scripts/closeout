@@ -651,7 +651,6 @@ def session_actor(sess):
 # "id". Both also print follow inboxes (T3 thread ids), target ids and the
 # like, and their output is often cut short by `| tail`, so the first UUID in
 # the output is not reliably the task.
-GRAB_TASK_RE = re.compile(r'"task":\s*"(' + UUID_RE.pattern[2:-2] + r')"')
 GRAB_RESULT_RE = re.compile(r'"task":\s*"(' + UUID_RE.pattern[2:-2] + r')",\s*"worktree":')  # grab's own shape
 GRAB_REFUSED_RE = re.compile(r"^engine grab: error: ", re.M)
 NEW_TASK_RE = re.compile(r'"id":\s*"(' + UUID_RE.pattern[2:-2] + r')"')
@@ -716,7 +715,7 @@ def session_engine_ids(sess):
         for m in INBOX_ID_RE.finditer(c.cmd + "\n" + c.output):
             inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
-        grabs = []
+        grabs, unrunnable = [], 0
         for seg in re.split(r"&&|\|\||;|\n", HEREDOC_RE.sub("\n", c.cmd)):  # a here-document is data
             w = command_words(seg)
             if w is None:
@@ -736,8 +735,12 @@ def session_engine_ids(sess):
                 # one with no --title or --by and no expansion to supply them.
                 expands = any(set("$`") & set(x) for x in w)
                 complete = option(w, "--title") is not None and option(w, "--by") is not None
-                if not {"-h", "--help"} & set(w) and (complete or expands):
+                if {"-h", "--help"} & set(w):
+                    pass
+                elif complete or expands:
                     grabs.append(w)
+                else:
+                    unrunnable += 1
             elif w[0] in ("submit", "enter") and len(w) > 1:
                 acted.add(w[1])
             elif w[0] == "worktree" and len(w) > 2 and w[1] == "new":
@@ -745,29 +748,26 @@ def session_engine_ids(sess):
             elif w[0] == "repo" and len(w) > 3 and w[1] == "lock" and w[2] == "acquire" and "--task" in w:
                 acted.add(w[w.index("--task") + 1])
         if grabs:
-            results = GRAB_RESULT_RE.findall(c.output)
             grab_calls.append(GrabCall(
                 at=time.strftime("%H:%M", time.localtime(c.ts)) if c.ts else "?",
                 grabs=[(option(w, "--title"), option(w, "--by")) for w in grabs],
-                refused=len(GRAB_REFUSED_RE.findall(c.output)),
-                ids=(set(results) | set(GRAB_TASK_RE.findall(c.output)[:0 if results else 1])) - inboxes,
-                bare={ln.strip() for ln in c.output.splitlines()
-                      if UUID_RE.fullmatch(ln.strip()) and ln.strip() not in inboxes}))
+                # refusals beyond those of the grabs already set aside
+                refused=max(0, len(GRAB_REFUSED_RE.findall(c.output)) - unrunnable),
+                ids=set(GRAB_RESULT_RE.findall(c.output)) - inboxes))
     acted = {a for a in acted if SHORT_ID_RE.match(a) and a not in inboxes}
     return acted, filed - acted, grab_calls
 
 
 @dataclass
 class GrabCall:
-    """One tool call's `engine grab`s and what came back. `ids` are in grab's
-    own result shape ("task", before "worktree"); `bare` are lines holding
-    only a UUID, as `| jq -r .task` prints, but other commands in the call
-    may print such lines too."""
+    """One tool call's `engine grab`s and what came back: `ids` are results
+    in grab's own shape ("task", then "worktree"). A bare id, as
+    `| jq -r .task` prints, is not taken: another command in the same call
+    may print bare ids too, so such a grab is found by its title instead."""
     at: str
     grabs: list
     refused: int
     ids: set
-    bare: set
 
 
 def same_actor(a, b):
@@ -778,22 +778,16 @@ def literal(x):
     return bool(x) and not set("$`") & set(x)
 
 
-def grab_tasks(calls, rep, actor):
+def grab_tasks(calls, rep):
     """Task ids the session's grabs made. Grab's own results count as they
-    are. A bare UUID counts only as a task claimed by one of the call's grab
-    actors (or the session's). If that leaves fewer tasks than the call's
-    grabs (output cut by `| tail`, say), each grab is looked up by title
-    among the open tasks its actor holds; a grabbed task no longer open is no
-    open work. A grab its command line doesn't spell out can't be looked up,
-    and blocks like a failed lookup; --ack grab@HH:MM settles it."""
+    are. If a call shows fewer results than it ran grabs (output cut by
+    `| tail` or filtered by `| jq`, say), each of its grabs is looked up by
+    title among the open tasks its actor holds; a grabbed task no longer open
+    is no open work. A grab its command line doesn't spell out can't be
+    looked up, and blocks like a failed lookup; --ack grab@HH:MM settles it."""
     out, open_tasks = set(), None
     for call in calls:
-        bys = {by for _, by in call.grabs if literal(by)} | ({actor} if actor else set())
         found = set(call.ids)
-        for u in sorted(call.bare - found):
-            t = engine_json("task", "show", u)
-            if t and any(same_actor(t.get("claimed_by"), by) for by in bys):
-                found.add(t["id"])
         out |= found
         if len(found) >= len(call.grabs) - call.refused:
             continue
@@ -819,7 +813,7 @@ def check_engine(sess, rep, actor):
     if not acted and not filed and not grab_calls:
         rep.add("OK", "engine", "engine", "this session did not touch engine tasks")
         return []
-    acted |= grab_tasks(grab_calls, rep, actor)
+    acted |= grab_tasks(grab_calls, rep)
     mrs = engine_json("mr", "list") or []
     tasks, seen = [], set()
     for tid in sorted(acted):

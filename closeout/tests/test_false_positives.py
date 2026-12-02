@@ -117,7 +117,7 @@ class Base(unittest.TestCase):
         """Every task id the checker would examine: what the session acted
         on, plus what its grabs made."""
         acted, _, calls = self.co.session_engine_ids(sess)
-        return acted | self.co.grab_tasks(calls, self.co.Report([]), "claude")
+        return acted | self.co.grab_tasks(calls, self.co.Report([]))
 
     def engine_items(self, sess):
         rep = self.co.Report([])
@@ -150,20 +150,26 @@ class InboxIdIsNotATask(Base):
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
 
     def test_grab_filtered_to_its_bare_id_still_claims(self):
-        # Review round 2, F3: `| jq -r .task` leaves only the UUID.
-        sess = self.session(('engine grab --title "$title" --by claude | jq -r .task', TASK_OPEN + "\n"))
+        # Review round 2, F3: `| jq -r .task` leaves only the UUID; the grab
+        # is found by its title.
+        sess = self.session(('engine grab --title "open work" --by claude | jq -r .task', TASK_OPEN + "\n"))
         items = self.engine_items(sess)
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
 
+    def test_filtered_grab_with_unspelled_title_blocks(self):
+        sess = self.session(('engine grab --title "$title" --by claude | jq -r .task', TASK_OPEN + "\n"))
+        items = self.engine_items(sess)
+        self.assertIn("FAIL", [i[0] for i in items if i[1].startswith("grab@")], items)
+
     def test_grab_with_a_comment_mentioning_help_still_claims(self):
         # Review round 3, F5: a shell comment is not an argument.
-        out = json.dumps({"ok": True, "task": TASK_OPEN}, indent=1)
+        out = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
         sess = self.session(('engine grab --title "open work" --by claude # see engine grab --help', out))
         items = self.engine_items(sess)
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
 
     def test_grab_piped_through_a_help_grep_still_claims(self):
-        out = json.dumps({"ok": True, "task": TASK_OPEN}, indent=1)
+        out = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
         sess = self.session(('engine grab --title "open work" --by claude 2>&1 | grep -v -- --help', out))
         items = self.engine_items(sess)
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
@@ -176,7 +182,7 @@ class InboxIdIsNotATask(Base):
     def test_grab_returning_its_task_claims_whatever_the_arguments(self):
         # Review round 4, F7: grab's answer comes before any reading of its
         # arguments, which a `#` inside a word or an array can hide.
-        out = json.dumps({"ok": True, "task": TASK_OPEN}, indent=1)
+        out = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
         for cmd in ("engine grab --title=Fix#123 --by claude",
                     'engine grab "${grab_args[@]}"'):
             sess = self.session((cmd, out))
@@ -215,6 +221,26 @@ class InboxIdIsNotATask(Base):
         sess = self.session(("python3 - <<'EOF'\nx = 'engine grab --title \"$t\" --by claude'\nengine task claim deadbeef --by claude\nEOF\necho done", "done"))
         acted, _, calls = self.co.session_engine_ids(sess)
         self.assertEqual((acted, calls), (set(), []))
+
+    def test_queue_listing_beside_a_grab_is_not_its_result(self):
+        # Review round 7, F13: the listed task is held under the same actor.
+        self.set_db(tasks=[
+            {"id": TASK_DONE, "title": "finished work", "status": "done", "claimed_by": "claude"},
+            {"id": OTHER, "title": "theirs", "status": "in-review", "claimed_by": "claude"},
+        ], mrs=[{"id": OTHER_CHANGE, "task_id": OTHER, "status": "in-review", "reviewer_verdict": None}])
+        full_done = json.dumps({"ok": True, "task": TASK_DONE, "worktree": "/w/x"}, indent=1)
+        sess = self.session(("engine grab --title 'finished work' --by claude; "
+                             "engine task list --status in-review | jq -r '.[].id'", full_done + "\n" + OTHER + "\n"))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
+
+    def test_refusal_of_an_unrunnable_grab_counts_once(self):
+        # Review round 7, F12.
+        sess = self.session(('engine grab --title "open work" --by claude | tail -30; '
+                             'engine grab --title incomplete 2>&1 | tail -1',
+                             GRAB_TAIL + "\nengine grab: error: the following arguments are required: --by\n"))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
 
     def test_one_of_two_grabs_cut_off_is_found_by_title(self):
         full_done = json.dumps({"ok": True, "task": TASK_DONE, "worktree": "/w/x"}, indent=1)
