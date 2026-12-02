@@ -123,10 +123,10 @@ class Wrapper(unittest.TestCase):
         return found
 
 
-def load_updater(root):
+def load_updater(root, path=os.path.join(HOST, "buzz-host-update")):
     os.environ["BUZZ_HOST_TEST_ROOT"] = root
     try:
-        loader = importlib.machinery.SourceFileLoader("buzz_host_update", os.path.join(HOST, "buzz-host-update"))
+        loader = importlib.machinery.SourceFileLoader("buzz_host_update", path)
         spec = importlib.util.spec_from_loader(loader.name, loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
@@ -179,6 +179,35 @@ class Pair(unittest.TestCase):
         self.fake_buzz_acp("exit 1")
         self.u.pair_smoke()
 
+
+
+class TestTree(unittest.TestCase):
+    """BUZZ_HOST_TEST_ROOT works from a checkout and from the installed layout (review round 3)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_from_the_checkout(self):
+        u = load_updater(self.root + "/t")
+        u.prepare_test_tree()
+        with open(u.SHIM, "rb") as a, open(os.path.join(HOST, "buzz-codex-acp"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_from_the_installed_layout(self):
+        sbin, libexec = self.root + "/sys/usr/local/sbin", self.root + "/sys/usr/local/libexec"
+        os.makedirs(sbin)
+        os.makedirs(libexec)
+        shutil.copy2(os.path.join(HOST, "buzz-host-update"), sbin)
+        with open(libexec + "/buzz-codex-acp", "w") as f:
+            f.write("installed wrapper")
+        u = load_updater(self.root + "/t", sbin + "/buzz-host-update")
+        u.INSTALLED_SHIM = libexec + "/buzz-codex-acp"  # stands in for /usr/local/libexec
+        u.prepare_test_tree()
+        with open(u.SHIM) as f:
+            self.assertEqual(f.read(), "installed wrapper")
 
 
 class Alerts(unittest.TestCase):

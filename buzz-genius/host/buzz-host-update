@@ -70,7 +70,8 @@ LIB = TEST + "/usr/local/lib/buzz"
 BIN = TEST + "/usr/local/bin"
 STATE = TEST + "/var/lib/buzz-host/state.json"
 LOCK = TEST + "/run/buzz-host-update.lock"
-SHIM = TEST + "/usr/local/libexec/buzz-codex-acp"
+INSTALLED_SHIM = "/usr/local/libexec/buzz-codex-acp"
+SHIM = TEST + INSTALLED_SHIM
 FAIL = os.environ.get("BUZZ_HOST_TEST_FAIL", "") if TEST else ""
 REPO = "block/buzz"
 ADAPTER = "@agentclientprotocol/codex-acp"
@@ -503,6 +504,19 @@ def upgrade(comp, c, state):
     prune(comp, keep, previous)
 
 
+def prepare_test_tree():
+    """The test tree gets the wrapper from beside this script in a checkout
+    (host/), or from where buzz-host-install put it (this one in sbin)."""
+    for d in (LIB, BIN, os.path.dirname(STATE), os.path.dirname(LOCK), os.path.dirname(SHIM)):
+        os.makedirs(d, exist_ok=True)
+    beside = os.path.join(os.path.dirname(os.path.realpath(__file__)), "buzz-codex-acp")
+    src = beside if os.path.exists(beside) else INSTALLED_SHIM
+    if not os.path.exists(src):
+        sys.exit(f"buzz-host-update: no buzz-codex-acp beside this script or at {INSTALLED_SHIM}; "
+                 "run buzz-host-install (or run this from the skill checkout)")
+    shutil.copy2(src, SHIM)
+
+
 def main():
     global DRY
     PAIR_ROLLBACKS.clear()
@@ -518,9 +532,7 @@ def main():
     except (OSError, ValueError):
         state = {}
     if TEST:
-        for d in (LIB, BIN, os.path.dirname(STATE), os.path.dirname(LOCK), os.path.dirname(SHIM)):
-            os.makedirs(d, exist_ok=True)
-        shutil.copy2(os.path.join(os.path.dirname(os.path.realpath(__file__)), "buzz-codex-acp"), SHIM)
+        prepare_test_tree()
     lock = open(LOCK if os.geteuid() == 0 or TEST else os.devnull, "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     if "--retry" in args:
