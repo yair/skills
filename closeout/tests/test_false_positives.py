@@ -245,6 +245,9 @@ class InboxIdIsNotATask(Base):
         full = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
         sess = self.session(("xargs engine grab --by claude --title <<< '\"open work\"'", full))
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+        # review round 18, F33: filtered to its bare id
+        sess = self.session(("xargs engine grab --by claude --title <<< '\"open work\"' | jq -r .task", TASK_OPEN + "\n"))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
 
     def test_claim_after_a_stderr_pipe_still_claims(self):
         sess = self.session((f"echo y |& engine task claim {TASK_OPEN[:8]} --by claude | tail -1", ""))

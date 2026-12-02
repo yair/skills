@@ -999,11 +999,13 @@ def session_engine_ids(sess):
 
 @dataclass
 class GrabCall:
-    """One tool call's `engine grab`s (title, by, kind) and what came back:
-    `ids` are results in grab's own shape ("task", then "worktree"). `bare`
-    are lines holding only a UUID, as `| jq -r .task` prints, taken only
-    when the call ran nothing but grabs (and quiet builtins): otherwise
-    another command may have printed them, and grabs are found by title."""
+    """A tool call that mentions `engine grab`, and what came back. `grabs`
+    are its grabs in command position, (title, by, kind), for the title
+    lookup; a grab run another way (`xargs engine grab`) only has its result
+    read. `ids` are results in grab's own shape ("task", then "worktree").
+    `bare` are lines holding only a UUID, kept only when the call ran
+    nothing but grabs, quiet builtins and filters: otherwise another command
+    may have printed them."""
     at: str
     grabs: list
     refused: int
@@ -1019,23 +1021,30 @@ def literal(x):
     return bool(x) and not set("$`") & set(x)
 
 
+def returned_tasks(call):
+    """What a call's grabs returned, however they were invoked: every result
+    in grab's own shape, and every bare UUID line (`| jq -r .task`) engine
+    knows as a task, when the call ran nothing but grabs (call.bare is
+    empty otherwise). `| jq -r .follow.inbox` prints a UUID too: it is no
+    task, so it doesn't count."""
+    found = set(call.ids)
+    for u in sorted(call.bare - found):
+        t = engine_json("task", "show", u)
+        if t:
+            found.add(t["id"])
+    return found
+
+
 def grab_tasks(calls, rep):
-    """Task ids the session's grabs made. Grab's own results count as they
-    are. If a call shows fewer results than it ran grabs (output cut by
-    `| tail` or filtered by `| jq`, say), each of its grabs is looked up by
-    title among the open tasks its actor holds; a grabbed task no longer open
-    is no open work. A grab its command line doesn't spell out can't be
+    """Task ids the session's grabs made: what they returned
+    (returned_tasks). If a call returned fewer than it ran grabs in command
+    position (output cut by `| tail`, say), each of those is looked up by
+    title among the open tasks its actor holds; a grabbed task no longer
+    open is no open work. A grab its command line doesn't spell out can't be
     looked up, and blocks like a failed lookup; --ack grab@HH:MM settles it."""
     out, open_tasks = set(), None
     for call in calls:
-        found = set(call.ids)
-        if len(found) < len(call.grabs) and len(call.bare) <= len(call.grabs):
-            # only bare ids engine knows as tasks (`| jq -r .follow.inbox`
-            # prints a UUID too)
-            for u in sorted(call.bare - found):
-                t = engine_json("task", "show", u)
-                if t:
-                    found.add(t["id"])
+        found = returned_tasks(call)
         out |= found
         if len(found) >= len(call.grabs) - call.refused:
             continue
