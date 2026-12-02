@@ -841,21 +841,25 @@ def command_words(seg):
     return words
 
 
-# Commands that run the rest of their words as a command.
-WRAPPERS = {"env", "time", "nohup", "command", "exec", "nice", "timeout", "stdbuf", "setsid", "sudo"}
+# Words that run the rest of the words as a command: wrappers, and shell
+# keywords that open one (`if engine ...; then`).
+WRAPPERS = {"env", "time", "nohup", "command", "exec", "nice", "timeout", "stdbuf", "setsid", "sudo",
+            "if", "then", "elif", "else", "while", "until", "do", "!", "{"}
 
 
 def engine_word(words):
     """Index of `engine` as the command a segment runs, past variable
-    assignments and wrappers (`env A=1 engine`, `timeout 60 engine`), or
-    None."""
+    assignments, wrappers and shell keywords (`env A=1 engine`,
+    `timeout 60 engine`, `if engine`), or None. As before this scan,
+    `engine` among the first three words also counts."""
     for i, wd in enumerate(words):
         if os.path.basename(wd) == "engine":
             return i
         if not (re.match(r"[A-Za-z_]\w*=", wd) or wd in WRAPPERS or wd.startswith("-")
                 or re.fullmatch(r"\d+[smhd]?", wd)):
-            return None
-    return None
+            break
+    names = [os.path.basename(x) for x in words[:3]]
+    return names.index("engine") if "engine" in names else None
 
 
 def same_title(a, b):

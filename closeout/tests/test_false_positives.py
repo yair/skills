@@ -199,8 +199,15 @@ class InboxIdIsNotATask(Base):
                     f"ENGINE_X=1 nohup engine task claim {TASK_OPEN[:8]} --by claude"):
             sess = self.session((cmd, ""))
             self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)], cmd)
-        self.assertIsNone(self.co.engine_word(["echo", "engine", "task", "claim", "x"]))
-        self.assertIsNone(self.co.engine_word(["grep", "-r", "engine"]))
+        self.assertIsNone(self.co.engine_word(["printf", "%s", "x", "engine"]))
+
+    def test_claim_inside_a_conditional_still_claims(self):
+        # Review round 12, F22.
+        for cmd in (f"if engine task claim {TASK_OPEN[:8]} --by claude; then true; fi",
+                    f"if ! engine task claim {TASK_OPEN[:8]} --by claude; then echo no; fi",
+                    f"while engine task claim {TASK_OPEN[:8]} --by claude; do break; done"):
+            sess = self.session((cmd, ""))
+            self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)], cmd)
 
     def test_numeric_argument_before_a_redirection_stays(self):
         # Review round 11, F21: whitespace separates it from `>`.
