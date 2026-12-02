@@ -23,6 +23,7 @@ manifest="
 0755|host/buzz-agent-enable|/usr/local/sbin/buzz-agent-enable
 0755|host/buzz-notify|/usr/local/sbin/buzz-notify
 0755|host/buzz-agent-launch|/usr/local/libexec/buzz-agent-launch
+0755|host/buzz-codex-acp|/usr/local/libexec/buzz-codex-acp
 0755|host/codex-fenced|/usr/local/bin/codex-fenced
 0755|host/buzz-fence-test|/usr/local/bin/buzz-fence-test
 0755|scripts/buzz-as|/usr/local/bin/buzz-as

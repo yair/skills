@@ -26,7 +26,7 @@ per-binary sha256). It runs as a plain process; no Kubernetes needed.
 
     BUZZ_RELAY_URL=wss://<relay host>
     BUZZ_ACP_AGENT_OWNER=<owner hex>          # the tag takes precedence
-    BUZZ_ACP_AGENT_COMMAND=<path>/node_modules/.bin/codex-acp
+    BUZZ_ACP_AGENT_COMMAND=/usr/local/bin/codex-acp   # the kit's wrapper (host-setup.md), not node_modules/.bin
     BUZZ_ACP_AGENT_ARGS=
     BUZZ_ACP_MODEL=<model id>                 # `buzz-acp models --agent-command … --agent-args ""` lists them
     BUZZ_ACP_EFFORT_LEVEL=medium

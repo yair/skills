@@ -17,7 +17,8 @@ smoke check fails. Quiet on success; the owner hears only about failures
     /usr/local/lib/buzz/codex-acp/<version>/   package.json, lock, node_modules
     /usr/local/lib/buzz/<component>/current -> <id>
     /usr/local/bin/buzz-acp, buzz              -> sprig/current/...
-    /usr/local/bin/codex-acp                   -> codex-acp/current/node_modules/.bin/codex-acp
+    /usr/local/bin/codex-acp                   -> /usr/local/libexec/buzz-codex-acp
+                                                  (runs codex-acp/current; see below)
 
 sprig is the CLI too: Block's desktop .deb carries a glibc build of `buzz`
 that needs glibc >= 2.38 (Debian 12 has 2.36), while sprig is a static musl
@@ -33,6 +34,16 @@ relay; the skew is logged and kept in the state file. While a configured URL
 does not answer with a commit, the installed sprig stays. Without
 RELAY_REVISION_URL, sprig follows sprig-latest.
 
+The harness and the adapter must agree on the ACP handshake, and today they
+do not on their own: sprig sends a version-2 initialize with version-1 field
+names, which every adapter on @agentclientprotocol/sdk >= 2.0 (codex-acp
+2.3.0 onwards) refuses (task 9398eb08). codex-acp is therefore reached through buzz-codex-acp (installed
+by buzz-host-install), which repairs that one request, and the pair is
+checked with sprig's real initialize (`buzz-acp auth-methods` against
+codex-acp) after every switch, so a pair that cannot talk is rolled back
+instead of left in place, and at the end of every run, so a pair that stops
+talking is reported the day it happens.
+
 Agents pick up a new adapter or CLI on their next spawn (both are reached
 through the symlinks). A new sprig needs a restart of buzz-agent@*: done
 only when the agent is idle (no adapter process in its cgroup), waiting up
@@ -46,7 +57,8 @@ Config: /etc/buzz-agents/host.conf (KEY=VALUE). State: /var/lib/buzz-host.
 
 Testing: BUZZ_HOST_TEST_ROOT=<dir> puts every path under <dir>, runs without
 root, restarts no agents and sends no mail; BUZZ_HOST_TEST_FAIL=<component>
-makes that component's smoke check fail, to exercise the rollback.
+makes that component's smoke check fail, to exercise the rollback
+(`pair` fails the harness/adapter check alone).
 """
 import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
 
@@ -56,6 +68,7 @@ LIB = TEST + "/usr/local/lib/buzz"
 BIN = TEST + "/usr/local/bin"
 STATE = TEST + "/var/lib/buzz-host/state.json"
 LOCK = TEST + "/run/buzz-host-update.lock"
+SHIM = TEST + "/usr/local/libexec/buzz-codex-acp"
 FAIL = os.environ.get("BUZZ_HOST_TEST_FAIL", "") if TEST else ""
 REPO = "block/buzz"
 ADAPTER = "@agentclientprotocol/codex-acp"
@@ -139,7 +152,7 @@ def point(comp, ident):
 def link_bins():
     for name, target in (("buzz-acp", f"{LIB}/sprig/current/buzz-acp"),
                          ("buzz", f"{LIB}/sprig/current/buzz"),
-                         ("codex-acp", f"{LIB}/codex-acp/current/node_modules/.bin/codex-acp")):
+                         ("codex-acp", SHIM)):
         dst = f"{BIN}/{name}"
         if os.path.islink(dst) and os.readlink(dst) == target:
             continue
@@ -268,6 +281,29 @@ def sprig_smoke():
     r = run([f"{BIN}/buzz-acp", "--help"], timeout=30)
     if r.returncode != 0:
         raise RuntimeError(f"`buzz-acp --help` failed: {r.returncode} {r.stderr.strip()[:200]}")
+
+
+def pair_smoke():
+    """sprig's own initialize against the adapter, as an agent spawn sends it:
+    `buzz-acp auth-methods` starts codex-acp through the same link, initializes
+    it and lists its login methods. No relay, key or model is involved. Not
+    until both are installed: on a first install sprig comes before the adapter."""
+    if not (current("sprig") and current("codex-acp")):
+        log("pair: not both installed yet; not checked")
+        return
+    if FAIL == "pair":
+        raise RuntimeError("test: pair smoke failure requested")
+    with tempfile.TemporaryDirectory(prefix="buzz-pair-") as home:
+        env = {"PATH": f"{BIN}:/usr/local/bin:/usr/bin:/bin", "HOME": home, "NO_COLOR": "1"}
+        r = run([f"{BIN}/buzz-acp", "auth-methods", "--agent-command", f"{BIN}/codex-acp",
+                 "--agent-args=", "--json"], env=env, cwd=home, timeout=120)
+    try:
+        ok = r.returncode == 0 and isinstance(json.loads(r.stdout)["methods"], list)
+    except (ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise RuntimeError("buzz-acp could not initialize codex-acp (`buzz-acp auth-methods`): "
+                           f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
 
 
 # --- the Codex ACP adapter -------------------------------------------------
@@ -414,9 +450,11 @@ def upgrade(comp, c, state):
         try:
             if comp == "sprig":
                 sprig_smoke()
+                pair_smoke()
                 agents_healthy(restart_agents(c))
             else:
                 adapter_smoke(ident)
+                pair_smoke()
             log(f"{comp}: now {ident} (was {previous or 'absent'})")
         except Exception as e:
             if previous:
@@ -457,8 +495,9 @@ def main():
     except (OSError, ValueError):
         state = {}
     if TEST:
-        for d in (LIB, BIN, os.path.dirname(STATE), os.path.dirname(LOCK)):
+        for d in (LIB, BIN, os.path.dirname(STATE), os.path.dirname(LOCK), os.path.dirname(SHIM)):
             os.makedirs(d, exist_ok=True)
+        shutil.copy2(os.path.join(os.path.dirname(os.path.realpath(__file__)), "buzz-codex-acp"), SHIM)
     lock = open(LOCK if os.geteuid() == 0 or TEST else os.devnull, "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     if "--retry" in args:
@@ -477,6 +516,19 @@ def main():
             link_bins()
         except Exception as e:
             errors.append(f"links: {e}")
+        if current("sprig") and current("codex-acp"):
+            try:
+                pair_smoke()
+                state["pair"] = "ok"
+            except Exception as e:
+                errors.append(f"pair: {e}")
+                print(f"pair: {e}", file=sys.stderr)
+                if state.get("pair") != "failing":
+                    notify(f"Buzz on {os.uname().nodename}: geniuses cannot start their agent",
+                           f"The installed harness and adapter do not complete an ACP initialize, so every "
+                           f"genius on this host reacts to mentions but never answers.\n\n{e}\n\n"
+                           "sprig " + str(current("sprig")) + ", codex-acp " + str(current("codex-acp")) + "\n")
+                state["pair"] = "failing"
         state["failures"] = state.get("failures", 0) + 1 if errors else 0
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         with open(STATE + ".tmp", "w") as f:

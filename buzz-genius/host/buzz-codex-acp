@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""buzz-codex-acp [ARGS...] -- the Codex ACP adapter as the kit runs it.
+
+/usr/local/bin/codex-acp links here (buzz-host-update keeps the link;
+buzz-host-install installs this as /usr/local/libexec/buzz-codex-acp); it
+runs the kit's adapter, /usr/local/lib/buzz/codex-acp/current, with ARGS and
+one repair to what sprig sends it.
+
+sprig's buzz-acp opens every agent with
+    initialize {protocolVersion: 2, clientInfo, clientCapabilities}
+which is ACP version 1's field names under version 2's number. Version 2
+renamed them to `info` and `capabilities`. Since @agentclientprotocol/sdk 2.0
+(codex-acp 2.3.0, 2026-10-26, and every release after it) adapters validate a
+version-2 initialize strictly, so they answer -32602 Invalid params and the
+genius never answers anyone (engine task 9398eb08). Older adapters (SDK 1.x)
+answered version 1, and buzz-acp then took its version-1 path. This makes current
+ones do the same: an initialize that says version 2 but carries no `info` is
+passed on as version 1, so the adapter negotiates 1, the field names are
+right for it, and buzz-acp reads protocolVersion 1 back and stays on its
+version-1 path. Anything else, including a well-formed version-2 initialize
+from a sprig that has been fixed, passes through unchanged.
+
+The adapter keeps this process's pid, so sprig's signals and exit status reach
+it directly: a forked child copies stdin to it, repairing the first initialize
+on the way. sprig starts each agent in its own process group and stops it by
+killing the group, which takes the copier too.
+"""
+import json
+import os
+import select
+import signal
+import sys
+
+# /usr/local/libexec/buzz-codex-acp -> /usr/local/lib/buzz/codex-acp/current/...
+# (relative, so the updater's BUZZ_HOST_TEST_ROOT tree works the same way)
+ADAPTER = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                       "../lib/buzz/codex-acp/current/node_modules/.bin/codex-acp")
+
+
+def repair(line):
+    """-> (line to send, whether it was the initialize request)."""
+    if b'"initialize"' not in line:
+        return line, False
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        return line, False
+    if not isinstance(msg, dict) or msg.get("method") != "initialize":
+        return line, False
+    p = msg.get("params")
+    if (isinstance(p, dict) and type(p.get("protocolVersion")) is int and p["protocolVersion"] >= 2
+            and "info" not in p and "clientInfo" in p):
+        p["protocolVersion"] = 1
+        return json.dumps(msg, separators=(",", ":")).encode() + b"\n", True
+    return line, True
+
+
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def copy(src, dst):
+    """stdin -> the adapter, repairing the initialize; until either end closes.
+    The adapter's end of the pipe reports POLLERR once it has exited, so this
+    never outlives it (a caller waiting for EOF on stderr would hang)."""
+    poll = select.poll()
+    poll.register(src, select.POLLIN)
+    poll.register(dst, 0)
+    pending, repaired = b"", False
+    while True:
+        if any(fd == dst for fd, _ in poll.poll()):
+            return
+        chunk = os.read(src, 1 << 16)
+        if not chunk:
+            return
+        if repaired:
+            write_all(dst, chunk)
+            continue
+        pending += chunk
+        while not repaired and b"\n" in pending:
+            line, pending = pending.split(b"\n", 1)
+            line, repaired = repair(line + b"\n")
+            write_all(dst, line)
+        if repaired:
+            write_all(dst, pending)
+            pending = b""
+
+
+def main():
+    r, w = os.pipe()
+    if os.fork() == 0:
+        os.close(r)
+        # stdout and stderr stay the adapter's alone: whoever reads them sees
+        # EOF when it exits
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, 1)
+        os.dup2(null, 2)
+        os.close(null)
+        try:
+            copy(0, w)
+        except OSError:  # EPIPE: the adapter has gone
+            pass
+        os._exit(0)
+    os.close(w)
+    os.dup2(r, 0)
+    os.close(r)
+    # Python ignores SIGPIPE and SIGXFSZ, and ignored signals survive exec
+    for sig in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(sig, signal.SIG_DFL)
+    os.execv(ADAPTER, [ADAPTER] + sys.argv[1:])
+
+
+if __name__ == "__main__":
+    main()

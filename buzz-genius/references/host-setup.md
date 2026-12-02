@@ -39,7 +39,8 @@ What lands where:
 | `/usr/local/lib/buzz/sprig/<commit12>/` | sprig, Block's static multicall binary: `buzz-acp` (the harness), `buzz-agent`, `buzz-dev-mcp`, and the **`buzz` CLI** |
 | `/usr/local/lib/buzz/codex-acp/<version>/` | `@agentclientprotocol/codex-acp` with its lockfile and `node_modules` |
 | `/usr/local/lib/buzz/<component>/current` | the active version, switched by rename |
-| `/usr/local/bin/buzz`, `buzz-acp`, `codex-acp` | links through `current` |
+| `/usr/local/bin/buzz`, `buzz-acp` | links through `current` |
+| `/usr/local/bin/codex-acp` | link to `/usr/local/libexec/buzz-codex-acp`, which runs the adapter in `current` and repairs sprig's initialize on the way (below) |
 | `/usr/local/libexec/buzz-agent-launch` | the launcher `buzz-agent@.service` runs; sets `CODEX_PATH` to the wrapper below. Off `PATH` on purpose: as `/usr/local/bin/buzz-agent` (its name before 2026-10-03, removed by `buzz-host-install`) it hid Block's own `buzz-agent` from the desktop `.deb` |
 | `/usr/local/bin/codex-fenced` | **the fence**: the Codex the adapter runs, approvals forced off and escalations refused (`native-agent.md`, "The fence") |
 | `/usr/local/bin/buzz-fence-test` | proves the fence through the adapter, as an agent's account |
@@ -83,19 +84,39 @@ fails:
   starts Codex from `CODEX_PATH` as `app-server`, or no longer bundles
   `@openai/codex`, would run its own Codex past `codex-fenced`.
 - **After a switch**, a smoke check: `buzz --help` and `buzz-acp --help` (and
-  the agents come back and stay up), or `codex-acp --version`. On failure the
+  the agents come back and stay up), or `codex-acp --version`; then, either
+  way, the pair: `buzz-acp auth-methods --agent-command codex-acp`, which is
+  sprig's own ACP initialize against the adapter, with no relay, key or
+  model involved. On failure the
   `current` link goes back to the previous version, the failed build is
   removed and remembered, and it is not tried again until upstream moves
   (`buzz-host-update --retry` overrides).
+- **The pair is checked on every run** too, switch or not, and the owner hears
+  the first time it fails: a harness and an adapter that cannot complete an
+  initialize leave every genius on the host reacting 👀 and never answering.
 - **Notifications on failure only**: an install that failed verification, a
-  rollback, three consecutive failing runs, or an agent systemd gave up on
+  rollback, a pair that stopped initializing, three consecutive failing runs,
+  or an agent systemd gave up on
   (`OnFailure=buzz-notify@`). `host.conf` sets the channel: `NOTIFY_CMD`
   (the host's own notifier) or `NOTIFY_MAILTO` (local SMTP).
 
 `buzz-host-update --dry-run` says what it would change. To try the kit
 without root, `BUZZ_HOST_TEST_ROOT=<dir> buzz-host-update` puts every path
 under `<dir>`, restarts nothing and sends nothing; `BUZZ_HOST_TEST_FAIL=sprig`
-(or `codex-acp`) forces a smoke failure to exercise the rollback.
+(or `codex-acp`, or `pair`) forces a smoke failure to exercise the rollback.
+
+**Why `codex-acp` is a wrapper** (task 9398eb08, 2026-12-02). sprig opens every
+agent with `initialize {protocolVersion: 2, clientInfo, clientCapabilities}`:
+version 1's field names under version 2's number (unchanged since July). ACP
+SDK 1.x adapters answered version 1 and all was well; from codex-acp 2.3.0
+(2026-10-26, SDK 2.0) on, adapters validate a version-2 initialize as
+`{info, capabilities}` and answer `-32602 Invalid params`, so the genius 👀s
+and never answers. `buzz-codex-acp` passes such a request on as version 1,
+which the adapter accepts and answers as 1, so sprig takes its version-1
+path as it did before. A well-formed version-2 initialize passes untouched,
+so the wrapper goes quiet by itself once Block fixes sprig. Point
+`BUZZ_ACP_AGENT_COMMAND` at `/usr/local/bin/codex-acp`, never at the adapter
+under `/usr/local/lib/buzz` directly.
 
 ## Which account an instance runs as
 
