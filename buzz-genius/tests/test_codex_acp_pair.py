@@ -212,7 +212,7 @@ class Alerts(unittest.TestCase):
         self.assertEqual([s for s, _ in self.sent], ["Buzz on %s: geniuses cannot start their agent" % os.uname().nodename])
         self.assertEqual(self.state()["failures"], 0)
         self.u.FAIL = ""
-        self.u.pair_smoke = lambda: None
+        self.u.pair_smoke = lambda: True  # checked and working
         self.assertEqual(self.u.main(), 0)
         self.assertEqual(self.state()["pair"], "ok")
 
@@ -227,7 +227,9 @@ class Alerts(unittest.TestCase):
         u.adapter_smoke = lambda ident: None
         self.assertEqual(u.main(), 1)
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("failed its smoke check, rolled back to old", self.sent[0][0])
+        self.assertIn("upgrade rolled back", self.sent[0][0])
+        self.assertIn("codex-acp new was installed", self.sent[0][1])
+        self.assertIn("rolled back to old", self.sent[0][1])
         self.assertIn("does not initialize either", self.sent[0][1])  # forced: the old pair fails too
         self.assertEqual(os.readlink(f"{u.LIB}/codex-acp/current"), "old")
         self.assertEqual(self.state()["refused"], {"codex-acp": "new"})
@@ -251,9 +253,35 @@ class Alerts(unittest.TestCase):
             if os.readlink(f"{u.LIB}/codex-acp/current") == "new" else True
         self.assertEqual(u.main(), 0)
         self.assertEqual(len(self.sent), 1)
-        self.assertNotIn("either", self.sent[0][1])
+        self.assertIn("The pair in place now works", self.sent[0][1])
         self.assertEqual(self.state()["pair"], "ok")
         u.pair_smoke = real
+
+    def test_two_rollbacks_in_one_run_are_one_alert(self):
+        u = self.u
+        u.sprig_plan = lambda c, state: ("sprig old -> new", "latest", None)
+        u.adapter_plan = lambda c, state: ("codex-acp old -> new", "new")
+
+        def sprig_install(c):
+            os.makedirs(f"{u.LIB}/sprig/new")
+            return "new", "tarball-sha", "new-commit"
+
+        def adapter_install(version):
+            os.makedirs(f"{u.LIB}/codex-acp/{version}")
+            return version
+        u.sprig_install, u.adapter_install = sprig_install, adapter_install
+        u.sprig_smoke = lambda: None
+        u.adapter_smoke = lambda ident: None
+        self.assertEqual(u.main(), 1)
+        self.assertEqual(len(self.sent), 1, self.sent)
+        body = self.sent[0][1]
+        self.assertIn("sprig new was installed", body)
+        self.assertIn("codex-acp new was installed", body)
+        self.assertIn("does not initialize either", body)
+        self.assertEqual((os.readlink(f"{u.LIB}/sprig/current"), os.readlink(f"{u.LIB}/codex-acp/current")),
+                         ("old", "old"))
+        self.assertEqual(self.state()["refused"], {"sprig": "tarball-sha", "codex-acp": "new"})
+        self.assertEqual(self.state()["failures"], 0)
 
 
 class SameCommit(unittest.TestCase):

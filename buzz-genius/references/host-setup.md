@@ -94,6 +94,9 @@ fails:
 - **The pair is checked on every run** too, switch or not, and the owner hears
   the first time it fails: a harness and an adapter that cannot complete an
   initialize leave every genius on the host reacting 👀 and never answering.
+  The pair sends one alert per run, naming any switches it undid and whether
+  the pair now in place works. It is not also counted toward the
+  three-failing-runs alert.
 - **Notifications on failure only**: an install that failed verification, a
   rollback, a pair that stopped initializing, three consecutive failing runs,
   or an agent systemd gave up on

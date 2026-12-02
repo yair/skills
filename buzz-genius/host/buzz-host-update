@@ -37,12 +37,14 @@ RELAY_REVISION_URL, sprig follows sprig-latest.
 The harness and the adapter must agree on the ACP handshake, and today they
 do not on their own: sprig sends a version-2 initialize with version-1 field
 names, which every adapter on @agentclientprotocol/sdk >= 2.0 (codex-acp
-2.3.0 onwards) refuses (task 9398eb08). codex-acp is therefore reached through buzz-codex-acp (installed
-by buzz-host-install), which repairs that one request, and the pair is
-checked with sprig's real initialize (`buzz-acp auth-methods` against
-codex-acp) after every switch, so a pair that cannot talk is rolled back
-instead of left in place, and at the end of every run, so a pair that stops
-talking is reported the day it happens.
+2.3.0 onwards) refuses (task 9398eb08). codex-acp is therefore reached
+through buzz-codex-acp (installed by buzz-host-install), which repairs that
+one request, and the pair is checked with sprig's real initialize
+(`buzz-acp auth-methods` against codex-acp) after every switch, so a pair
+that cannot talk is rolled back instead of left in place, and at the end of
+every run, so a pair that stops talking is reported the day it happens. The
+pair has one alert per run: the switches it undid, if any, and whether the
+pair in place works; a pair still failing on later runs stays quiet.
 
 Agents pick up a new adapter or CLI on their next spawn (both are reached
 through the symlinks). A new sprig needs a restart of buzz-agent@*: done
@@ -74,6 +76,7 @@ REPO = "block/buzz"
 ADAPTER = "@agentclientprotocol/codex-acp"
 FAILURES_BEFORE_NOTIFY = 3
 DRY = False
+PAIR_ROLLBACKS = []  # this run's switches undone because the pair failed; one alert at the end
 
 
 def log(msg):
@@ -480,21 +483,15 @@ def upgrade(comp, c, state):
                 os.unlink(f"{LIB}/{comp}/current")
                 what = "nothing to roll back to; removed"
             shutil.rmtree(f"{LIB}/{comp}/{ident}", ignore_errors=True)
-            after = ""
+            state.setdefault("refused", {})[comp] = tarball if comp == "sprig" else ident
             if isinstance(e, PairError):
-                # This is the pair's alert for this run: say whether what is
-                # in place now works, and let the end-of-run check stay quiet.
-                try:
-                    if pair_smoke():
-                        state["pair"] = "ok"
-                except PairError as e2:
-                    state["pair"] = "failing"
-                    after = ("\nThe pair in place now does not initialize either, so the geniuses on this "
-                             f"host cannot answer:\n\n{e2}\n")
+                # reported once for the whole run, with the pair's final state (main)
+                PAIR_ROLLBACKS.append(f"{reason}\n{comp} {ident} was installed and switched in, then the "
+                                      f"harness could not initialize the adapter:\n\n{e}\n\n{what}.\n")
+                return
             notify(f"Buzz on {os.uname().nodename}: {comp} {ident} failed its smoke check, {what}",
                    f"{reason}\n{comp} {ident} was installed and switched in, then failed:\n\n{e}\n\n{what}.\n"
-                   "It will be tried again when upstream moves.\n" + after)
-            state.setdefault("refused", {})[comp] = tarball if comp == "sprig" else ident
+                   "It will be tried again when upstream moves.\n")
             return
     if comp == "sprig":
         state["sprig_tarball_sha256"] = tarball
@@ -508,6 +505,7 @@ def upgrade(comp, c, state):
 
 def main():
     global DRY
+    PAIR_ROLLBACKS.clear()
     args = sys.argv[1:]
     DRY = "--dry-run" in args
     only = args[args.index("--only") + 1] if "--only" in args else None
@@ -542,21 +540,29 @@ def main():
             link_bins()
         except Exception as e:
             errors.append(f"links: {e}")
-        if current("sprig") and current("codex-acp"):
-            try:
-                pair_smoke()
+        # The pair's one alert per run: for any switch the pair undid, and for
+        # a pair that stops working. Not counted toward the generic
+        # three-failing-runs alert as well.
+        now = f"sprig {current('sprig') or 'absent'}, codex-acp {current('codex-acp') or 'absent'}"
+        try:
+            final = f"was not checked ({now})"
+            if pair_smoke():
+                final = "works"
                 state["pair"] = "ok"
-            except Exception as e:
-                # its own alert, once, below; not counted toward the generic
-                # three-failing-runs alert as well
-                pair_failed = True
-                print(f"pair: {e}", file=sys.stderr)
-                if state.get("pair") != "failing":
-                    notify(f"Buzz on {os.uname().nodename}: geniuses cannot start their agent",
-                           f"The installed harness and adapter do not complete an ACP initialize, so every "
-                           f"genius on this host reacts to mentions but never answers.\n\n{e}\n\n"
-                           "sprig " + str(current("sprig")) + ", codex-acp " + str(current("codex-acp")) + "\n")
-                state["pair"] = "failing"
+        except PairError as e:
+            pair_failed = True
+            print(f"pair: {e}", file=sys.stderr)
+            final = (f"does not initialize either ({now}), so every genius on this host reacts to "
+                     f"mentions but never answers:\n\n{e}\n")
+            if not PAIR_ROLLBACKS and state.get("pair") != "failing":
+                notify(f"Buzz on {os.uname().nodename}: geniuses cannot start their agent",
+                       "The installed harness and adapter do not complete an ACP initialize, so every "
+                       f"genius on this host reacts to mentions but never answers.\n\n{e}\n\n{now}\n")
+            state["pair"] = "failing"
+        if PAIR_ROLLBACKS:
+            notify(f"Buzz on {os.uname().nodename}: upgrade rolled back, the harness could not start the adapter",
+                   "\n".join(PAIR_ROLLBACKS) + "\nIt will be tried again when upstream moves.\n\n"
+                   f"The pair in place now {final}\n")
         state["failures"] = state.get("failures", 0) + 1 if errors else 0
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         with open(STATE + ".tmp", "w") as f:
