@@ -200,6 +200,19 @@ class InboxIdIsNotATask(Base):
             sess = self.session((cmd, ""))
             self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)], cmd)
         self.assertIsNone(self.co.engine_word(["printf", "%s", "x", "engine"]))
+        self.assertEqual(self.co.engine_word(["if", "!", "engine", "grab"]), (2, True))
+        self.assertEqual(self.co.engine_word(["echo", "engine", "grab"]), (1, False))
+
+    def test_echoed_grab_is_no_grab(self):
+        # Review round 13, F23: a preview prints, it doesn't run.
+        sess = self.session(('echo engine grab --title "$title" --by claude', 'engine grab --title  --by claude\n'))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
+
+    def test_last_title_wins(self):
+        # Review round 13, F24: argparse keeps the last occurrence.
+        sess = self.session(('engine grab --title "default title" --by claude --title "open work" | tail -30', GRAB_TAIL))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
 
     def test_claim_inside_a_conditional_still_claims(self):
         # Review round 12, F22.

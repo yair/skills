@@ -659,17 +659,19 @@ INBOX_ID_RE = re.compile(r'"inbox":\s*"(' + UUID_RE.pattern[2:-2] + r')"|/api/ho
 
 def option(words, name, known=()):
     """The value of a long option, as argparse reads it: `--name V`,
-    `--name=V`, or an unambiguous prefix of it among `known`."""
+    `--name=V`, or an unambiguous prefix of it among `known`; the last
+    occurrence wins."""
     def means(key):
         return key == name or (len(key) > 2 and name.startswith(key)
                                and [o for o in known if o.startswith(key)] == [name])
+    value = None
     for i, wd in enumerate(words):
         if not wd.startswith("--"):
             continue
         key, eq, val = wd.partition("=")
         if means(key):
-            return val if eq else (words[i + 1] if i + 1 < len(words) else None)
-    return None
+            value = val if eq else (words[i + 1] if i + 1 < len(words) else None)
+    return value
 
 
 # engine grab's long options (`engine grab --help`), for argparse's prefixes.
@@ -848,18 +850,20 @@ WRAPPERS = {"env", "time", "nohup", "command", "exec", "nice", "timeout", "stdbu
 
 
 def engine_word(words):
-    """Index of `engine` as the command a segment runs, past variable
-    assignments, wrappers and shell keywords (`env A=1 engine`,
-    `timeout 60 engine`, `if engine`), or None. As before this scan,
-    `engine` among the first three words also counts."""
+    """(index of `engine`, whether it is in command position), or None.
+    Command position is past variable assignments, wrappers and shell
+    keywords (`env A=1 engine`, `timeout 60 engine`, `if engine`). The old
+    rule, `engine` among the first three words, is kept for the verbs it
+    covered, but it also matches `echo engine ...`, so a grab needs command
+    position."""
     for i, wd in enumerate(words):
         if os.path.basename(wd) == "engine":
-            return i
+            return i, True
         if not (re.match(r"[A-Za-z_]\w*=", wd) or wd in WRAPPERS or wd.startswith("-")
                 or re.fullmatch(r"\d+[smhd]?", wd)):
             break
     names = [os.path.basename(x) for x in words[:3]]
-    return names.index("engine") if "engine" in names else None
+    return (names.index("engine"), False) if "engine" in names else None
 
 
 def same_title(a, b):
@@ -882,11 +886,12 @@ def session_engine_ids(sess):
             if w is None:
                 only_grabs = False
                 continue
-            at = engine_word(w)
-            if at is None:
+            found = engine_word(w)
+            if found is None:
                 if w and w[0] not in QUIET_BUILTINS and not all(re.match(r"[A-Za-z_]\w*=", x) for x in w):
                     only_grabs = False
                 continue
+            at, runs = found
             w = w[at + 1:]
             if not w:
                 continue
@@ -897,7 +902,7 @@ def session_engine_ids(sess):
                 filed.update(ids[:1])
             elif w[0] == "task" and len(w) > 2 and w[1] in ENGINE_TASK_VERBS:
                 acted.add(w[2])
-            elif w[0] == "grab" and not ("-h" in w or any(
+            elif w[0] == "grab" and runs and not ("-h" in w or any(
                     x.startswith("--") and len(x) > 2 and "--help".startswith(x)
                     and [o for o in GRAB_OPTIONS if o.startswith(x)] == ["--help"] for x in w)):
                 title, by = option(w, "--title", GRAB_OPTIONS), option(w, "--by", GRAB_OPTIONS)
