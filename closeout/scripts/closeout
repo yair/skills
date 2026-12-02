@@ -92,15 +92,20 @@ def git_toplevel(path):
 
 
 def engine_json(*args, timeout=30):
+    return engine_lookup(*args, timeout=timeout)[0]
+
+
+def engine_lookup(*args, timeout=30):
+    """(parsed JSON or None, True when engine answered that no such entry exists)."""
     if not have("engine"):
-        return None
-    rc, out, _ = run(["engine", *args], timeout=timeout)
+        return None, False
+    rc, out, err = run(["engine", *args], timeout=timeout)
     if rc != 0:
-        return None
+        return None, bool(re.search(r"\bno \w+ entry matching\b", err + out))
     try:
-        return json.loads(out)
+        return json.loads(out), False
     except json.JSONDecodeError:
-        return None
+        return None, False
 
 
 # --------------------------------------------------------------------------
@@ -642,9 +647,22 @@ def session_actor(sess):
     return max(counts, key=counts.get) if counts else None
 
 
+# The task's own id in engine's JSON. `grab` also prints follow inboxes
+# (T3 thread ids), target snapshot ids and the like, and its output is often
+# cut short by `| tail`, so the first UUID in it is not reliably the task.
+TASK_ID_KEY_RE = re.compile(r'"(?:id|task_id)":\s*"(' + UUID_RE.pattern[2:-2] + r')"')
+INBOX_ID_RE = re.compile(r'"inbox":\s*"(' + UUID_RE.pattern[2:-2] + r')"|/api/hooks/(' + UUID_RE.pattern[2:-2] + r')/')
+
+
 def session_engine_ids(sess):
-    """Task ids this session acted on as owner/claimant, and tasks it merely filed."""
-    acted, filed = set(), set()
+    """Task (or change) ids this session acted on as owner/claimant, tasks it
+    merely filed, and the subset of acted ids read from command output rather
+    than typed by the session."""
+    acted, filed, guessed = set(), set(), set()
+    inboxes = set()
+    for c in sess.commands:
+        for m in INBOX_ID_RE.finditer(c.cmd + "\n" + c.output):
+            inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
         for seg in re.split(r"&&|\|\||;|\n", c.cmd):
             try:
@@ -656,38 +674,54 @@ def session_engine_ids(sess):
             w = w[[os.path.basename(x) for x in w].index("engine") + 1:]
             if not w:
                 continue
-            ids_in_out = UUID_RE.findall(c.output)
+            keyed = TASK_ID_KEY_RE.findall(c.output)
+            ids_in_out = keyed or [u for u in UUID_RE.findall(c.output) if u not in inboxes]
             if w[0] == "task" and len(w) > 2 and w[1] == "new":
                 filed.update(ids_in_out[:1])
             elif w[0] == "task" and len(w) > 2 and w[1] in ENGINE_TASK_VERBS:
                 acted.add(w[2])
             elif w[0] == "grab":
                 acted.update(ids_in_out[:1])
+                guessed.update(ids_in_out[:1] if not keyed else [])
             elif w[0] in ("submit", "enter") and len(w) > 1:
                 acted.add(w[1])
             elif w[0] == "worktree" and len(w) > 2 and w[1] == "new":
                 acted.add(w[2])
             elif w[0] == "repo" and len(w) > 3 and w[1] == "lock" and w[2] == "acquire" and "--task" in w:
                 acted.add(w[w.index("--task") + 1])
-    acted = {a for a in acted if SHORT_ID_RE.match(a)}
-    return acted, filed - acted
+    acted = {a for a in acted if SHORT_ID_RE.match(a) and a not in inboxes}
+    return acted, filed - acted, guessed & acted
 
 
 def check_engine(sess, rep, actor):
     if not have("engine"):
         rep.add("INFO", "engine", "engine", "engine CLI not installed here; engine checks skipped")
         return []
-    acted, filed = session_engine_ids(sess)
+    acted, filed, guessed = session_engine_ids(sess)
     if not acted and not filed:
         rep.add("OK", "engine", "engine", "this session did not touch engine tasks")
         return []
     mrs = engine_json("mr", "list") or []
-    tasks = []
+    tasks, seen = [], set()
     for tid in sorted(acted):
-        t = engine_json("task", "show", tid)
+        t, missing = engine_lookup("task", "show", tid)
+        if not t and missing:
+            # `engine submit` takes a change id as readily as a task id.
+            mr, mr_missing = engine_lookup("mr", "show", tid)
+            if mr and mr.get("task_id"):
+                t, missing = engine_lookup("task", "show", mr["task_id"])
+            else:
+                missing = missing and mr_missing
         if not t:
-            rep.add("FAIL", "engine", tid, f"task {tid}: could not be read", "engine task show " + tid)
+            if missing:
+                rep.add("INFO", "engine", tid, f"{tid}: no Engine task or change has this id"
+                        + (" (read from command output)" if tid in guessed else ""))
+            else:
+                rep.add("FAIL", "engine", tid, f"task {tid}: could not be read", "engine task show " + tid)
             continue
+        if t["id"] in seen:
+            continue
+        seen.add(t["id"])
         tasks.append(t)
         full, title = t["id"], t["title"][:70]
         mine = [m for m in mrs if m.get("task_id") == full]
@@ -896,13 +930,15 @@ def descendants(root):
 
 # T3 starts a Claude agent through `sh -c`, which forks this watchdog and then
 # execs the agent, so the watchdog is the harness's own child in every T3
-# Claude session (CLAUDE_GROUP_WATCH_SCRIPT in T3 0.1.2). It ends with the
-# session and is nothing the session started.
+# Claude session (CLAUDE_GROUP_WATCH_SCRIPT). It keeps the launcher's argv,
+# ends with the session and is nothing the session started. T3 0.1.2 began
+# the script with the watchdog; 0.1.13 puts a `read -r _ <&4` handshake first.
 T3_GROUP_WATCH = "{ trap '' TERM; read -r _ <&3; kill -TERM 0;"
 
 
 def t3_group_watch(pid, argv, harness_pid):
-    if argv[1:2] != ["-c"] or not argv[2:3] or not argv[2].startswith(T3_GROUP_WATCH):
+    if argv[1:2] != ["-c"] or not argv[2:3] or T3_GROUP_WATCH not in argv[2] \
+            or "kill -KILL 0" not in argv[2]:
         return False
     chain = ancestors(pid)
     return len(chain) > 1 and chain[1][0] == harness_pid
