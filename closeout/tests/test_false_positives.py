@@ -546,6 +546,16 @@ class ChangeIdResolvesThroughItsTask(Base):
         self.assertIn(("FAIL", CHANGE), [(i[0], i[1]) for i in items])
         self.assertIn("mr-list", [i[1] for i in items])
 
+    def test_task_and_its_change_by_id_block_when_mr_list_fails(self):
+        # Follow-up review F1: the task id sorts before its change id.
+        task = "0" + TASK_OPEN[1:]
+        self.set_db(tasks=[{"id": task, "title": "open work", "status": "in-review", "claimed_by": None}],
+                    mrs=[{"id": CHANGE, "task_id": task, "status": "in-review", "reviewer_verdict": None}],
+                    mr_list_fails=True)
+        sess = self.session((f"engine task comment {task[:8]} --by claude --body x", ""),
+                            ("engine submit 97623d1a --by claude", ""))
+        self.assertIn(("FAIL", CHANGE), [(i[0], i[1]) for i in self.engine_items(sess)])
+
     def test_landed_change_whose_push_failed_blocks_until_reconciled(self):
         # Review round 20, F36: `landed`, but its latest publication event
         # is push-failed. `mr list` omits landed rows; `mr show` has it.

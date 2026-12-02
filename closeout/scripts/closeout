@@ -1127,6 +1127,9 @@ def check_engine(sess, rep, actor):
     if mrs is None:
         rep.add("INFO", "engine", "mr-list", "engine mr list failed: only changes reached by their own id are known")
         mrs = []
+    # First resolve every id the session used, so each change reached by its
+    # own id has joined `mrs` before any task is judged; then judge each
+    # task once.
     tasks, seen, policies = [], set(), {}
     for tid in sorted(acted):
         t, missing = engine_lookup("task", "show", tid)
@@ -1145,18 +1148,19 @@ def check_engine(sess, rep, actor):
             else:
                 rep.add("FAIL", "engine", tid, f"task {tid}: could not be read", "engine task show " + tid)
             continue
-        if t["id"] in seen:
-            continue
-        seen.add(t["id"])
-        tasks.append(t)
+        if t["id"] not in seen:
+            seen.add(t["id"])
+            tasks.append(t)
+    for t in tasks:
         full, title = t["id"], t["title"][:70]
         mine = [m for m in mrs if m.get("task_id") == full]
         live = [m for m in mine if m.get("status") and m.get("status") not in TERMINAL_MR_STATES]
         unpushed = [mid for mid in failed_pushes(t) if not any(m["id"] == mid for m in live)]
-        for mid in [u for u in unpushed if not push_required(u, policies)]:
-            rep.add("INFO", "engine", mid, f"MR {mid[:8]} (task {full[:8]}): an old push failure, "
-                    "but its repository no longer requires the push (push_on_land: false)")
-        for mid in [u for u in unpushed if push_required(u, policies)]:
+        for mid in unpushed:
+            if not push_required(mid, policies):
+                rep.add("INFO", "engine", mid, f"MR {mid[:8]} (task {full[:8]}): an old push failure, "
+                        "but its repository no longer requires the push (push_on_land: false)")
+                continue
             rep.add("FAIL", "engine", mid,
                     f"MR {mid[:8]} (task {full[:8]}) landed, but its push failed and is not reconciled: {title}",
                     f"wait for engine to reconcile the push (engine mr show {mid}), or --ack it deliberately")
