@@ -652,6 +652,8 @@ def session_actor(sess):
 # like, and their output is often cut short by `| tail`, so the first UUID in
 # the output is not reliably the task.
 GRAB_TASK_RE = re.compile(r'"task":\s*"(' + UUID_RE.pattern[2:-2] + r')"')
+GRAB_RESULT_RE = re.compile(r'"task":\s*"(' + UUID_RE.pattern[2:-2] + r')",\s*"worktree":')  # grab's own shape
+GRAB_REFUSED_RE = re.compile(r"^engine grab: error: ", re.M)
 NEW_TASK_RE = re.compile(r'"id":\s*"(' + UUID_RE.pattern[2:-2] + r')"')
 INBOX_ID_RE = re.compile(r'"inbox":\s*"(' + UUID_RE.pattern[2:-2] + r')"|/api/hooks/(' + UUID_RE.pattern[2:-2] + r')/')
 
@@ -665,14 +667,30 @@ def option(words, name):
     return None
 
 
+def strip_comment(seg):
+    """Drop a shell comment: a `#` that starts a word, outside quotes.
+    (`--title=Fix#123` keeps its `#`, as in bash.)"""
+    quote, prev = None, " "
+    for i, ch in enumerate(seg):
+        if quote:
+            if ch == quote and not (quote == '"' and prev == "\\"):
+                quote = None
+        elif ch in "'\"" and prev != "\\":
+            quote = ch
+        elif ch == "#" and (prev.isspace() or prev in ";&|()"):
+            return seg[:i]
+        prev = ch
+    return seg
+
+
 def command_words(seg):
     """The words of a segment's first simple command: no comment, and nothing
     from the first pipe or redirection on (`| grep -- --help` is not an
     argument of the command before it)."""
     try:
-        lex = shlex.shlex(seg, posix=True, punctuation_chars=True)
+        lex = shlex.shlex(strip_comment(seg), posix=True, punctuation_chars=True)
         lex.whitespace_split = True
-        lex.commenters = "#"
+        lex.commenters = ""
         words = list(lex)
     except ValueError:
         return None
@@ -686,7 +704,7 @@ def command_words(seg):
 
 def same_title(a, b):
     """Titles equal as engine stores them: it trims the one it is given."""
-    return isinstance(a, str) and isinstance(b, str) and a.split() == b.split()
+    return isinstance(a, str) and isinstance(b, str) and a.strip() == b.strip()
 
 
 def session_engine_ids(sess):
@@ -713,15 +731,18 @@ def session_engine_ids(sess):
                 filed.update(ids[:1])
             elif w[0] == "task" and len(w) > 2 and w[1] in ENGINE_TASK_VERBS:
                 acted.add(w[2])
-            elif w[0] == "grab" and not {"-h", "--help"} & set(w) and option(w, "--title") is not None \
-                    and option(w, "--by") is not None:  # without them grab claims nothing
-                # grab's JSON names it "task"; `| jq -r .task` leaves it alone
-                # on a line.
-                ids = GRAB_TASK_RE.findall(c.output) or [
+            elif w[0] == "grab":
+                # What grab returned comes first: its JSON names the task
+                # "task", and `| jq -r .task` leaves the id alone on a line.
+                # Every grab result in the output counts: one tool call may
+                # grab twice, or print other commands' "task" keys too.
+                ids = GRAB_RESULT_RE.findall(c.output) or GRAB_TASK_RE.findall(c.output)[:1] or [
                     ln.strip() for ln in c.output.splitlines()
-                    if UUID_RE.fullmatch(ln.strip()) and ln.strip() not in inboxes]
+                    if UUID_RE.fullmatch(ln.strip()) and ln.strip() not in inboxes][:1]
                 if ids:
-                    acted.add(ids[0])
+                    acted.update(ids)
+                elif {"-h", "--help"} & set(w) or GRAB_REFUSED_RE.search(c.output):
+                    continue  # help, or argparse refused it: no task was made
                 else:
                     grab_titles.add((option(w, "--title"), option(w, "--by"),
                                      time.strftime("%H:%M", time.localtime(c.ts)) if c.ts else "?"))
@@ -755,7 +776,7 @@ def check_engine(sess, rep, actor):
             if not literal or open_tasks is None:
                 rep.add("FAIL", "engine", f"grab@{at}",
                         f"engine grab at {at}: its task id is not in the output and "
-                        + ("engine task list failed" if literal else "its --title/--by are not literal"),
+                        + ("engine task list failed" if literal else "its --title/--by are not spelled out"),
                         f"find its task (engine task list --status claimed), settle it, then --ack grab@{at}")
                 continue
             for t in open_tasks:

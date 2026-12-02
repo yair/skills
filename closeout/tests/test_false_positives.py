@@ -170,6 +170,57 @@ class InboxIdIsNotATask(Base):
                             (f"(engine submit 97623d1a --by claude)", ""))
         self.assertEqual(self.co.session_engine_ids(sess)[0], {TASK_OPEN[:8], "97623d1a"})
 
+    def test_grab_returning_its_task_claims_whatever_the_arguments(self):
+        # Review round 4, F7: grab's answer comes before any reading of its
+        # arguments, which a `#` inside a word or an array can hide.
+        out = json.dumps({"ok": True, "task": TASK_OPEN}, indent=1)
+        for cmd in ("engine grab --title=Fix#123 --by claude",
+                    'engine grab "${grab_args[@]}"'):
+            sess = self.session((cmd, out))
+            items = self.engine_items(sess)
+            self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items], cmd)
+
+    def test_grab_result_beats_other_task_keys_and_two_grabs_count(self):
+        unfollow = json.dumps({"ok": True, "task": TASK_DONE, "inbox": INBOX, "closed_reason": "unfollowed"}, indent=1)
+        grab = lambda t: json.dumps({"ok": True, "task": t, "worktree": "/w/x", "follow": {"inbox": INBOX}}, indent=1)
+        sess = self.session((f"engine task unfollow {TASK_DONE[:8]} --by claude; "
+                             "engine grab --title a --by claude; engine grab --title b --by claude",
+                             unfollow + "\n" + grab(TASK_OPEN) + "\n" + grab(OTHER)))
+        self.assertEqual(self.co.session_engine_ids(sess)[0], {TASK_OPEN, OTHER})  # unfollow acts on no claim
+
+    def test_tailed_grab_with_hash_in_title_is_found(self):
+        self.set_db(tasks=[{"id": TASK_OPEN, "title": "Fix#123", "status": "claimed", "claimed_by": "claude"}], mrs=[])
+        sess = self.session(("engine grab --title=Fix#123 --by claude | tail -30  # tail it", GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_tailed_grab_from_an_array_blocks(self):
+        sess = self.session(('engine grab "${grab_args[@]}" | tail -30', GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertEqual([i[0] for i in items if i[1].startswith("grab@")], ["FAIL"], items)
+
+    def test_refused_grab_is_no_grab(self):
+        out = "usage: engine grab [-h] --title TITLE --by BY\nengine grab: error: the following arguments are required: --by\n"
+        sess = self.session(("engine grab --title x", out))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
+
+    def test_titles_differing_inside_are_different(self):
+        # Review round 4, F8: engine trims the ends only.
+        self.set_db(tasks=[
+            {"id": TASK_DONE, "title": "open work", "status": "done", "claimed_by": "claude"},
+            {"id": OTHER, "title": "open  work", "status": "claimed", "claimed_by": "claude"},
+        ], mrs=[])
+        sess = self.session(('engine grab --title "open work" --by claude | tail -30', GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertFalse([i for i in items if i[0] == "FAIL"], items)
+
+    def test_strip_comment(self):
+        sc = self.co.strip_comment
+        self.assertEqual(sc("a --title=Fix#123 # c"), "a --title=Fix#123 ")
+        self.assertEqual(sc("a '# not' \"# not\" b#c #x"), "a '# not' \"# not\" b#c ")
+        self.assertEqual(sc("a;#x"), "a;")
+
     def test_tailed_grab_with_padded_title_is_found(self):
         # Review round 3, F6: engine trims the title it stores.
         sess = self.session(('engine grab --title " open work " --by claude | tail -30', GRAB_TAIL))
