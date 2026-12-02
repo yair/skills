@@ -40,10 +40,16 @@ def find(kind, key):
     print(json.dumps(hits[0]))
 if a[:2] == ["task", "show"]: find("tasks", a[2])
 elif a[:2] == ["mr", "show"]: find("mrs", a[2])
-elif a[:2] == ["mr", "list"]: print(json.dumps([m for m in db["mrs"] if not m.get("hidden_from_list")]))
+elif a[:2] == ["mr", "list"]:
+    if db.get("mr_list_fails"): sys.stderr.write("engine: timed out\n"); sys.exit(1)
+    print(json.dumps([m for m in db["mrs"] if not m.get("hidden_from_list")]))
 elif a[:2] == ["task", "list"]:
     print(json.dumps([t for t in db["tasks"] if t["status"] not in ("done", "abandoned")]))
 elif a[:3] == ["repo", "lock", "status"]: print(json.dumps({"locks": []}))
+elif a[:2] == ["repo", "show"]:
+    r = db.get("repos", {}).get(a[2])
+    if r is None: sys.stderr.write("engine: no repo entry matching '%s'\n" % a[2]); sys.exit(1)
+    print(json.dumps(r))
 else: sys.exit(2)
 '''
 
@@ -517,6 +523,28 @@ class ChangeIdResolvesThroughItsTask(Base):
                     mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": "landed", "hidden_from_list": True}])
         sess = self.session(("engine submit 97623d1a --by claude", ""))
         self.assertIn("FAIL", [i[0] for i in self.engine_items(sess)])
+
+    def test_failed_push_of_a_repo_that_no_longer_requires_it_is_info(self):
+        # Follow-up 61167fbf, review finding F37.
+        events = [{"action": "mr-landed", "detail": {"mr": CHANGE}}, {"action": "push-failed", "detail": {"mr": CHANGE}}]
+        for policy, level in (({"push_on_land": False}, "INFO"), ({"push_on_land": True}, "FAIL"), (None, "FAIL")):
+            self.set_db(tasks=[{"id": TASK_DONE, "title": "finished work", "status": "done", "claimed_by": "claude",
+                                "events": events}],
+                        mrs=[{"id": CHANGE, "task_id": TASK_DONE, "status": "landed", "repo": "r",
+                              "hidden_from_list": True}],
+                        repos={"r": policy} if policy else {})
+            sess = self.session(("engine submit 97623d1a --by claude", ""))
+            self.assertIn((level, CHANGE), [(i[0], i[1]) for i in self.engine_items(sess)], policy)
+
+    def test_change_reached_by_id_blocks_when_mr_list_fails(self):
+        # Follow-up 61167fbf, review finding F38.
+        self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-review", "claimed_by": None}],
+                    mrs=[{"id": CHANGE, "task_id": TASK_OPEN, "status": "in-review", "reviewer_verdict": None}],
+                    mr_list_fails=True)
+        sess = self.session(("engine submit 97623d1a --by claude", ""))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", CHANGE), [(i[0], i[1]) for i in items])
+        self.assertIn("mr-list", [i[1] for i in items])
 
     def test_landed_change_whose_push_failed_blocks_until_reconciled(self):
         # Review round 20, F36: `landed`, but its latest publication event

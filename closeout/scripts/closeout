@@ -639,6 +639,27 @@ def check_outside_writes(sess, rep, repos_touched, canon_repos):
 
 # --------------------------------------------------------------------------
 # check: engine
+#
+# HOW TO REFACTOR THIS NEXT TIME. Most of what follows reconstructs, from
+# the shell text of the session's tool calls and their output, which Engine
+# tasks and changes the session acted on: split_segments, split_pipeline,
+# command_words, engine_word, option, returned_tasks and the title lookup in
+# grab_tasks. That is a stdlib-only partial model of bash, and it has no end:
+# fixing three false positives (Engine 98c99673) took 21 review rounds, most
+# of them on ever rarer shell forms (quotes, continuations, `$(...)`,
+# redirections, pipelines, wrappers, xargs, `|&`, `>|`). Don't extend it;
+# replace it with what Engine already records about the session:
+#   - follows: claim, grab, task new and submit make the calling T3 session
+#     follow the task with its inbox id (the `/api/hooks/<id>/` in every
+#     turn's hook context; `engine task follows`). That is an exact,
+#     per-session list of the tasks it took on.
+#   - events: claims and submits are events with actor, locus and time
+#     (`engine task show`), for sessions without a T3 inbox (Codex,
+#     terminal), bounded by the transcript's first and last timestamp.
+# Keep the transcript reading only to name what the session typed, and as
+# the fallback when neither record exists. The brain insight "closeout
+# checker: transcript shell-parsing for engine ids is a review tar pit" has
+# the background.
 
 def session_actor(sess):
     counts = {}
@@ -1070,14 +1091,27 @@ def failed_pushes(task):
     engine's own reading (_unresolved_landing_push_repos) of the events a
     task show returns. A change's latest pushed, push-failed or mr-landed
     event decides; a later pushed, or an mr-landed that settles it, clears
-    it. Whether the repository requires the push isn't visible here, so
-    every failed push counts."""
+    it. Whether the repository still requires the push is push_required's
+    question."""
     latest = {}
     for e in task.get("events") or []:
         d = e.get("detail") or {}
         if e.get("action") in ("pushed", "push-failed", "mr-landed") and d.get("mr"):
             latest[str(d["mr"])] = e["action"]  # events come oldest first
     return [mid for mid, action in latest.items() if action == "push-failed"]
+
+
+def push_required(mid, cache):
+    """False only when the change's repository says `push_on_land: false`
+    (engine repo show): engine can then call the task done, and an old
+    push-failed is history. Anything unknown counts as required."""
+    mr = engine_json("mr", "show", mid)
+    repo = (mr or {}).get("repo")
+    if not repo:
+        return True
+    if repo not in cache:
+        cache[repo] = engine_json("repo", "show", repo)
+    return (cache[repo] or {}).get("push_on_land") is not False
 
 
 def check_engine(sess, rep, actor):
@@ -1089,8 +1123,11 @@ def check_engine(sess, rep, actor):
         rep.add("OK", "engine", "engine", "this session did not touch engine tasks")
         return []
     acted |= grab_tasks(grab_calls, rep)
-    mrs = engine_json("mr", "list") or []
-    tasks, seen = [], set()
+    mrs = engine_json("mr", "list")
+    if mrs is None:
+        rep.add("INFO", "engine", "mr-list", "engine mr list failed: only changes reached by their own id are known")
+        mrs = []
+    tasks, seen, policies = [], set(), {}
     for tid in sorted(acted):
         t, missing = engine_lookup("task", "show", tid)
         if not t and missing:
@@ -1098,6 +1135,8 @@ def check_engine(sess, rep, actor):
             mr, mr_missing = engine_lookup("mr", "show", tid)
             if mr and mr.get("task_id"):
                 t, missing = engine_lookup("task", "show", mr["task_id"])
+                if not any(m.get("id") == mr.get("id") for m in mrs):
+                    mrs.append(mr)  # its own record, should `mr list` lack it
             else:
                 missing = missing and mr_missing
         if not t:
@@ -1114,7 +1153,10 @@ def check_engine(sess, rep, actor):
         mine = [m for m in mrs if m.get("task_id") == full]
         live = [m for m in mine if m.get("status") and m.get("status") not in TERMINAL_MR_STATES]
         unpushed = [mid for mid in failed_pushes(t) if not any(m["id"] == mid for m in live)]
-        for mid in unpushed:
+        for mid in [u for u in unpushed if not push_required(u, policies)]:
+            rep.add("INFO", "engine", mid, f"MR {mid[:8]} (task {full[:8]}): an old push failure, "
+                    "but its repository no longer requires the push (push_on_land: false)")
+        for mid in [u for u in unpushed if push_required(u, policies)]:
             rep.add("FAIL", "engine", mid,
                     f"MR {mid[:8]} (task {full[:8]}) landed, but its push failed and is not reconciled: {title}",
                     f"wait for engine to reconcile the push (engine mr show {mid}), or --ack it deliberately")
