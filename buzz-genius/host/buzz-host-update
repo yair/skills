@@ -504,11 +504,14 @@ def upgrade(comp, c, state):
     prune(comp, keep, previous)
 
 
-def prepare_test_tree():
+def prepare_test_tree(copy_shim):
     """The test tree gets the wrapper from beside this script in a checkout
-    (host/), or from where buzz-host-install put it (this one in sbin)."""
+    (host/), or from where buzz-host-install put it (this one in sbin). A dry
+    run touches no wrapper: it only plans."""
     for d in (LIB, BIN, os.path.dirname(STATE), os.path.dirname(LOCK), os.path.dirname(SHIM)):
         os.makedirs(d, exist_ok=True)
+    if not copy_shim:
+        return
     beside = os.path.join(os.path.dirname(os.path.realpath(__file__)), "buzz-codex-acp")
     src = beside if os.path.exists(beside) else INSTALLED_SHIM
     if not os.path.exists(src):
@@ -532,7 +535,7 @@ def main():
     except (OSError, ValueError):
         state = {}
     if TEST:
-        prepare_test_tree()
+        prepare_test_tree(copy_shim=not DRY)
     lock = open(LOCK if os.geteuid() == 0 or TEST else os.devnull, "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     if "--retry" in args:

@@ -192,7 +192,7 @@ class TestTree(unittest.TestCase):
 
     def test_from_the_checkout(self):
         u = load_updater(self.root + "/t")
-        u.prepare_test_tree()
+        u.prepare_test_tree(copy_shim=True)
         with open(u.SHIM, "rb") as a, open(os.path.join(HOST, "buzz-codex-acp"), "rb") as b:
             self.assertEqual(a.read(), b.read())
 
@@ -205,9 +205,20 @@ class TestTree(unittest.TestCase):
             f.write("installed wrapper")
         u = load_updater(self.root + "/t", sbin + "/buzz-host-update")
         u.INSTALLED_SHIM = libexec + "/buzz-codex-acp"  # stands in for /usr/local/libexec
-        u.prepare_test_tree()
+        u.prepare_test_tree(copy_shim=True)
         with open(u.SHIM) as f:
             self.assertEqual(f.read(), "installed wrapper")
+
+    def test_a_dry_run_touches_no_wrapper(self):
+        u = load_updater(self.root + "/t")
+        u.INSTALLED_SHIM = self.root + "/nowhere"
+        os.makedirs(os.path.dirname(u.SHIM))
+        with open(u.SHIM, "w") as f:
+            f.write("left alone")
+        u.prepare_test_tree(copy_shim=False)
+        with open(u.SHIM) as f:
+            self.assertEqual(f.read(), "left alone")
+        self.assertTrue(os.path.isdir(os.path.dirname(u.LOCK)))
 
 
 class Alerts(unittest.TestCase):
