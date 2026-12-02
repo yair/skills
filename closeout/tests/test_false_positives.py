@@ -188,6 +188,21 @@ class InboxIdIsNotATask(Base):
                              unfollow + "\n" + grab(TASK_OPEN) + "\n" + grab(OTHER)))
         self.assertEqual(self.co.session_engine_ids(sess)[0], {TASK_OPEN, OTHER})  # unfollow acts on no claim
 
+    def test_bare_and_full_grab_results_in_one_call_both_count(self):
+        # Review round 5, F10.
+        full_done = json.dumps({"ok": True, "task": TASK_DONE, "worktree": "/w/x"}, indent=1)
+        sess = self.session(('engine grab --title "open work" --by claude | jq -r .task; '
+                             'engine grab --title "finished work" --by claude', TASK_OPEN + "\n" + full_done))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_one_of_two_grabs_cut_off_is_found_by_title(self):
+        full_done = json.dumps({"ok": True, "task": TASK_DONE, "worktree": "/w/x"}, indent=1)
+        sess = self.session(('engine grab --title "finished work" --by claude; '
+                             'engine grab --title "open work" --by claude | tail -30', full_done + "\n" + GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
     def test_tailed_grab_with_hash_in_title_is_found(self):
         self.set_db(tasks=[{"id": TASK_OPEN, "title": "Fix#123", "status": "claimed", "claimed_by": "claude"}], mrs=[])
         sess = self.session(("engine grab --title=Fix#123 --by claude | tail -30  # tail it", GRAB_TAIL))

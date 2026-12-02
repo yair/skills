@@ -717,6 +717,7 @@ def session_engine_ids(sess):
         for m in INBOX_ID_RE.finditer(c.cmd + "\n" + c.output):
             inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
+        grabs = []
         for seg in re.split(r"&&|\|\||;|\n", c.cmd):
             w = command_words(seg)
             if w is None:
@@ -732,26 +733,30 @@ def session_engine_ids(sess):
             elif w[0] == "task" and len(w) > 2 and w[1] in ENGINE_TASK_VERBS:
                 acted.add(w[2])
             elif w[0] == "grab":
-                # What grab returned comes first: its JSON names the task
-                # "task", and `| jq -r .task` leaves the id alone on a line.
-                # Every grab result in the output counts: one tool call may
-                # grab twice, or print other commands' "task" keys too.
-                ids = GRAB_RESULT_RE.findall(c.output) or GRAB_TASK_RE.findall(c.output)[:1] or [
-                    ln.strip() for ln in c.output.splitlines()
-                    if UUID_RE.fullmatch(ln.strip()) and ln.strip() not in inboxes][:1]
-                if ids:
-                    acted.update(ids)
-                elif {"-h", "--help"} & set(w) or GRAB_REFUSED_RE.search(c.output):
-                    continue  # help, or argparse refused it: no task was made
-                else:
-                    grab_titles.add((option(w, "--title"), option(w, "--by"),
-                                     time.strftime("%H:%M", time.localtime(c.ts)) if c.ts else "?"))
+                if not {"-h", "--help"} & set(w):
+                    grabs.append(w)
             elif w[0] in ("submit", "enter") and len(w) > 1:
                 acted.add(w[1])
             elif w[0] == "worktree" and len(w) > 2 and w[1] == "new":
                 acted.add(w[2])
             elif w[0] == "repo" and len(w) > 3 and w[1] == "lock" and w[2] == "acquire" and "--task" in w:
                 acted.add(w[w.index("--task") + 1])
+        if grabs:
+            # What the grabs returned comes first, all of it: grab's JSON
+            # names its task "task" (before "worktree"), and `| jq -r .task`
+            # leaves the id alone on a line; one tool call may hold both, or
+            # other commands' "task" keys. Taking too many ids only checks
+            # more tasks. If fewer ids came back than grabs ran (one was cut
+            # by `| tail`, say), look every grab up by title as well; a grab
+            # argparse refused made no task.
+            results = GRAB_RESULT_RE.findall(c.output)
+            ids = set(results) | set(GRAB_TASK_RE.findall(c.output)[:0 if results else 1]) | {
+                ln.strip() for ln in c.output.splitlines()
+                if UUID_RE.fullmatch(ln.strip()) and ln.strip() not in inboxes}
+            acted.update(ids)
+            if len(ids) < len(grabs) - len(GRAB_REFUSED_RE.findall(c.output)):
+                at = time.strftime("%H:%M", time.localtime(c.ts)) if c.ts else "?"
+                grab_titles.update((option(w, "--title"), option(w, "--by"), at) for w in grabs)
     acted = {a for a in acted if SHORT_ID_RE.match(a) and a not in inboxes}
     return acted, filed - acted, grab_titles
 
