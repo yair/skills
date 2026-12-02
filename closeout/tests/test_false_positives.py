@@ -206,6 +206,8 @@ class InboxIdIsNotATask(Base):
     def test_substitution_in_an_assignment_keeps_the_command(self):
         # Review round 14, F25.
         for cmd in (f"TZ=$(date +%Z) engine task claim {TASK_OPEN[:8]} --by claude",
+                    # review round 15, F26: a comment inside the substitution
+                    f"TZ=$(printf UTC # use UTC for this invocation\n) engine task claim {TASK_OPEN[:8]} --by claude",
                     f"A=`date` B=\"$(id -u) x\" engine task claim {TASK_OPEN[:8]} --by claude"):
             sess = self.session((cmd, ""))
             self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)], cmd)
@@ -262,6 +264,8 @@ class InboxIdIsNotATask(Base):
                          ['engine grab --title "Update $(printf docs; true)" --by c', "printf docs", " true"])
         self.assertEqual(sp("# Don't create a duplicate\nengine task claim 1111 --by c # it's mine"),
                          ["engine task claim 1111 --by c "])
+        self.assertEqual(sp("a --title=Fix#123 # c; b"), ["a --title=Fix#123 "])
+        self.assertEqual(sp("a '# not' \"# not\" b#c #x"), ["a '# not' \"# not\" b#c "])
         self.assertEqual(sp("echo `engine task show x`; y"), ["echo `engine task show x`", " y", "engine task show x"])
 
     def test_substitution_in_a_quoted_title_keeps_the_grab(self):
@@ -414,12 +418,6 @@ class InboxIdIsNotATask(Base):
         sess = self.session(('engine grab --title "open work" --by claude | tail -30', GRAB_TAIL))
         items = self.engine_items(sess)
         self.assertFalse([i for i in items if i[0] == "FAIL"], items)
-
-    def test_strip_comment(self):
-        sc = self.co.strip_comment
-        self.assertEqual(sc("a --title=Fix#123 # c"), "a --title=Fix#123 ")
-        self.assertEqual(sc("a '# not' \"# not\" b#c #x"), "a '# not' \"# not\" b#c ")
-        self.assertEqual(sc("a;#x"), "a;")
 
     def test_tailed_grab_with_padded_title_is_found(self):
         # Review round 3, F6: engine trims the title it stores.

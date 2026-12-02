@@ -684,22 +684,6 @@ QUIET_BUILTINS = {"cd", "pushd", "popd", "export", "set", "true", ":", "unset", 
 
 
 
-def strip_comment(seg):
-    """Drop a shell comment: a `#` that starts a word, outside quotes.
-    (`--title=Fix#123` keeps its `#`, as in bash.)"""
-    quote, prev = None, " "
-    for i, ch in enumerate(seg):
-        if quote:
-            if ch == quote and not (quote == '"' and prev == "\\"):
-                quote = None
-        elif ch in "'\"" and prev != "\\":
-            quote = ch
-        elif ch == "#" and (prev.isspace() or prev in ";&|()"):
-            return seg[:i]
-        prev = ch
-    return seg
-
-
 def _substitution_end(cmd, i):
     """Index just past the `)` closing the `$(` at i (or len(cmd))."""
     depth, quote, j = 1, None, i + 2
@@ -847,14 +831,14 @@ REDIRECT_OPS = {">", ">>", ">|", "<", "<>", ">&", "<&", "&>", "&>>"}
 
 
 def command_words(seg):
-    """The words of a segment's first simple command, as bash passes them:
-    no comment, no redirections (wherever they stand, with their targets:
+    """The words of a segment's first simple command (from split_segments,
+    which has dropped comments), as bash passes them: no redirections (wherever they stand, with their targets:
     `2>&1 engine ...` and `engine grab 2>&1 --title ...`), and nothing from
     the first pipe or control operator on (`| grep -- --help` is not an
     argument of the command before it). A subshell paren is skipped."""
     try:
-        lex = shlex.shlex(strip_fd_numbers(collapse_substitutions(strip_comment(seg))),
-                          posix=True, punctuation_chars=True)
+        # comments are gone already: split_segments drops them
+        lex = shlex.shlex(strip_fd_numbers(collapse_substitutions(seg)), posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         lex.commenters = ""
         tokens = list(lex)
