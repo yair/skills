@@ -312,6 +312,39 @@ class Alerts(unittest.TestCase):
         self.assertEqual(self.state()["pair"], "ok")
         u.pair_smoke = real
 
+    def test_a_sprig_the_pair_rejects_restarts_no_agent(self):
+        u = self.u
+        u.sprig_plan = lambda c, state: ("sprig old -> new", "latest", None)
+
+        def sprig_install(c):
+            os.makedirs(f"{u.LIB}/sprig/new")
+            return "new", "tarball-sha", "new-commit"
+        u.sprig_install = sprig_install
+        u.sprig_smoke = lambda: None
+        restarts = []
+        u.restart_agents = lambda c: restarts.append(c["IDLE_WAIT_MINUTES"]) or []
+        self.assertEqual(u.main(), 1)
+        self.assertEqual(restarts, [])  # rejected before any agent moved onto it
+        self.assertEqual(os.readlink(f"{u.LIB}/sprig/current"), "old")
+
+    def test_a_sprig_whose_agents_fail_is_restarted_back(self):
+        u = self.u
+        u.FAIL = ""
+        u.sprig_plan = lambda c, state: ("sprig old -> new", "latest", None)
+
+        def sprig_install(c):
+            os.makedirs(f"{u.LIB}/sprig/new")
+            return "new", "tarball-sha", "new-commit"
+        u.sprig_install = sprig_install
+        u.sprig_smoke = lambda: None
+        u.pair_smoke = lambda: True
+        restarts = []
+        u.restart_agents = lambda c: restarts.append(c["IDLE_WAIT_MINUTES"]) or ["buzz-agent@x.service"]
+        u.agents_healthy = lambda units: (_ for _ in ()).throw(RuntimeError("not running steadily"))
+        self.assertEqual(u.main(), 0)
+        self.assertEqual(restarts, ["60", "0"])  # onto the candidate, then straight back
+        self.assertEqual(os.readlink(f"{u.LIB}/sprig/current"), "old")
+
     def test_two_rollbacks_in_one_run_are_one_alert(self):
         u = self.u
         u.sprig_plan = lambda c, state: ("sprig old -> new", "latest", None)

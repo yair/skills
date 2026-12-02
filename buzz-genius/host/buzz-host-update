@@ -469,10 +469,12 @@ def upgrade(comp, c, state):
     else:
         point(comp, ident)
         link_bins()
+        restarted = False  # agents run the candidate only once restarted onto it
         try:
             if comp == "sprig":
                 sprig_smoke()
                 pair_smoke()
+                restarted = True
                 agents_healthy(restart_agents(c))
             else:
                 adapter_smoke(ident)
@@ -481,7 +483,7 @@ def upgrade(comp, c, state):
         except Exception as e:
             if previous:
                 point(comp, previous)
-                if comp == "sprig":
+                if restarted:  # a check before the restart failed: the agents never left the old sprig
                     restart_agents(dict(c, IDLE_WAIT_MINUTES="0"))
                 what = f"rolled back to {previous}"
             else:
