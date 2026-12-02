@@ -157,12 +157,14 @@ class InboxIdIsNotATask(Base):
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
 
     def test_filtered_grab_alone_in_its_call_is_read_by_its_bare_id(self):
-        # Review round 8, F16: nothing else in the call could print an id.
-        for tid, level in ((TASK_OPEN, "FAIL"), (TASK_DONE, "OK")):
-            sess = self.session(('cd /w && engine grab --title "$title" --by claude | jq -r .task', tid + "\n"))
-            items = self.engine_items(sess)
-            self.assertIn((level, tid), [(i[0], i[1]) for i in items])
-            self.assertFalse([i for i in items if i[1].startswith("grab@")], items)
+        # Review round 8, F16: nothing else in the call could print an id;
+        # round 16, F29: `|&` pipes too.
+        for pipe in ("|", "|&"):
+            for tid, level in ((TASK_OPEN, "FAIL"), (TASK_DONE, "OK")):
+                sess = self.session((f'cd /w && engine grab --title "$title" --by claude {pipe} jq -r .task', tid + "\n"))
+                items = self.engine_items(sess)
+                self.assertIn((level, tid), [(i[0], i[1]) for i in items], pipe)
+                self.assertFalse([i for i in items if i[1].startswith("grab@")], items)
 
     def test_filtered_unspelled_grab_beside_a_listing_blocks(self):
         sess = self.session(('engine grab --title "$title" --by claude | jq -r .task; '
@@ -226,6 +228,20 @@ class InboxIdIsNotATask(Base):
         # Review round 13, F24: argparse keeps the last occurrence.
         sess = self.session(('engine grab --title "default title" --by claude --title "open work" | tail -30', GRAB_TAIL))
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
+    def test_claim_in_a_later_pipeline_stage_still_claims(self):
+        # Review round 16, F28.
+        sess = self.session((f"true | engine task claim {TASK_OPEN[:8]} --by claude", ""))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
+    def test_claim_after_a_stderr_pipe_still_claims(self):
+        sess = self.session((f"echo y |& engine task claim {TASK_OPEN[:8]} --by claude | tail -1", ""))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
+    def test_split_pipeline(self):
+        sp = self.co.split_pipeline
+        self.assertEqual(sp('a "x|y" | b $(c | d) |& e'), ['a "x|y" ', ' b $(c | d) ', ' e'])
+        self.assertEqual(self.co.split_segments("a |& b; c"), ["a |& b", " c"])
 
     def test_claim_inside_a_conditional_still_claims(self):
         # Review round 12, F22.

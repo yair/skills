@@ -790,7 +790,7 @@ def split_segments(cmd):
             cur = []
             i += 2
             continue
-        elif ch in ";\n" or (ch == "&" and cmd[i - 1:i] not in (">", "<") and two != "&>"):
+        elif ch in ";\n" or (ch == "&" and cmd[i - 1:i] not in (">", "<", "|") and two != "&>"):
             segs.append("".join(cur))
             cur = []
         else:
@@ -825,6 +825,44 @@ def strip_fd_numbers(seg):
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+def split_pipeline(seg):
+    """Split a segment into its pipeline stages, at `|` and `|&` outside
+    quotes and substitutions. (`||` is split earlier, by split_segments.)"""
+    stages, cur, quote, i = [], [], None, 0
+    while i < len(seg):
+        ch = seg[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            cur.append(seg[i:i + 2])
+            i += 2
+            continue
+        elif seg.startswith("$(", i):
+            end = _substitution_end(seg, i)
+            cur.append(seg[i:end])
+            i = end
+            continue
+        elif ch == "`":
+            end = seg.find("`", i + 1)
+            end = len(seg) if end < 0 else end + 1
+            cur.append(seg[i:end])
+            i = end
+            continue
+        elif quote == '"':
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "|":
+            stages.append("".join(cur))
+            cur = []
+            i += 2 if seg.startswith("|&", i) else 1
+            continue
+        cur.append(ch)
+        i += 1
+    stages.append("".join(cur))
+    return stages
 
 
 REDIRECT_OPS = {">", ">>", ">|", "<", "<>", ">&", "<&", "&>", "&>>"}
@@ -898,14 +936,18 @@ def session_engine_ids(sess):
             inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
         grabs, only_grabs = [], True
-        for seg in split_segments(c.cmd):
-            w = command_words(seg)
+        for seg, stage in ((seg, stage) for seg in split_segments(c.cmd)
+                           for stage in enumerate(split_pipeline(seg))):
+            k, stage = stage
+            w = command_words(stage)
             if w is None:
                 only_grabs = False
                 continue
             found = engine_word(w)
             if found is None:
-                if w and w[0] not in QUIET_BUILTINS and not all(re.match(r"[A-Za-z_]\w*=", x) for x in w):
+                # a later stage of a pipeline filters what came before it
+                if k == 0 and w and w[0] not in QUIET_BUILTINS and not all(
+                        re.match(r"[A-Za-z_]\w*=", x) for x in w):
                     only_grabs = False
                 continue
             at, runs = found
