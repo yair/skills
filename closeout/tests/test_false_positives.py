@@ -180,6 +180,43 @@ class InboxIdIsNotATask(Base):
         sess = self.session(("engine grab --hel", "usage: engine grab [-h] --title TITLE --by BY"))
         self.assertFalse([i for i in self.engine_items(sess) if i[0] == "FAIL"])
 
+    def test_bare_id_that_is_no_task_is_not_the_grab(self):
+        # Review round 9, F17.
+        sess = self.session(('engine grab --title "open work" --by claude | jq -r .follow.inbox', INBOX + "\n"))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+        other = "44444444-5555-4666-8777-888888888888"
+        sess = self.session(('engine grab --title "open work" --by claude | jq -r .worktree_id', other + "\n"))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
+    def test_redirection_inside_the_command_keeps_its_arguments(self):
+        # Review round 9, F18.
+        sess = self.session(('engine grab 2>&1 --title "open work" --by claude | jq -r .task', TASK_OPEN + "\n"))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+
+    def test_redirections_are_dropped_with_their_targets(self):
+        sess = self.session((f"engine task claim 2>/dev/null {TASK_OPEN[:8]} --by claude", ""))
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)])
+        self.assertEqual(self.co.command_words("engine grab 2>&1 --title 'a b' --by c >/tmp/x | tail"),
+                         ["engine", "grab", "--title", "a b", "--by", "c"])
+
+    def test_split_segments(self):
+        sp = self.co.split_segments
+        self.assertEqual(sp('engine grab --title "Fix; tidy && go" --by c; echo x'),
+                         ['engine grab --title "Fix; tidy && go" --by c', ' echo x'])
+        self.assertEqual(sp("engine grab \\\n  --title a \\\n  --by c"), ["engine grab    --title a    --by c"])
+        self.assertEqual([x.strip() for x in sp('T=$(engine grab --title a --by c | jq -r .task) && echo "$T"')],
+                         ["T=", "engine grab --title a --by c | jq -r .task)", 'echo "$T"'])
+        self.assertEqual(sp("echo 'a;b $(x)'; y 2>&1 &"), ["echo 'a;b $(x)'", " y 2>&1 "])
+
+    def test_grab_forms_agents_write_still_claim(self):
+        full = json.dumps({"ok": True, "task": TASK_OPEN, "worktree": "/w/x"}, indent=1)
+        for cmd, out in (('engine grab --title "open work" --by claude; true # semicolon-safe', full),
+                         ("engine grab \\\n  --title 'open work' \\\n  --by claude | tail -30", GRAB_TAIL),
+                         ('T=$(engine grab --title "open work" --by claude | jq -r .task); echo "$T"', TASK_OPEN + "\n"),
+                         ('engine grab --title "open; work" --by claude', full)):
+            sess = self.session((cmd, out))
+            self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)], cmd)
+
     def test_leading_redirection_is_not_the_command(self):
         # Review round 8, F15.
         for cmd in (f"2>&1 engine task claim {TASK_OPEN[:8]} --by claude",

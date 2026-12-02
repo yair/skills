@@ -679,7 +679,7 @@ GRAB_OPTIONS = ("--affected-locus", "--body", "--by", "--genius", "--help", "--i
 # Builtins that print no ids: a tool call of only these and grabs can't hold
 # another command's bare ids.
 QUIET_BUILTINS = {"cd", "pushd", "popd", "export", "set", "true", ":", "unset", "umask"}
-LEADING_REDIRECT_RE = re.compile(r"""\s*\d*(?:&>>|&>|>>|>&|<&|>\||<>|>|<)\s*(?:'[^']*'|"[^"]*"|[^\s;&|()<>]+)""")
+
 
 
 def strip_comment(seg):
@@ -698,28 +698,78 @@ def strip_comment(seg):
     return seg
 
 
+def split_segments(cmd):
+    """Split a shell command into the pieces that each start a command: at
+    unquoted `;`, `&&`, `||`, `&` and newlines, and at command substitutions
+    (`$(`, backticks; not inside single quotes). Line continuations are
+    joined first; here-document bodies are dropped (they are data)."""
+    cmd = HEREDOC_RE.sub("\n", cmd.replace("\\\n", " "))
+    segs, cur, quote, i = [], [], None, 0
+    while i < len(cmd):
+        ch, two = cmd[i], cmd[i:i + 2]
+        if quote == "'":
+            cur.append(ch)
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            cur.append(cmd[i:i + 2])
+            i += 1
+        elif two == "$(" or ch == "`":
+            segs.append("".join(cur))
+            cur = []
+            i += len(two) if two == "$(" else 1
+            continue
+        elif quote == '"':
+            cur.append(ch)
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            cur.append(ch)
+            quote = ch
+        elif two in ("&&", "||"):
+            segs.append("".join(cur))
+            cur = []
+            i += 2
+            continue
+        elif ch in ";\n" or (ch == "&" and cmd[i - 1:i] not in (">", "<") and two != "&>"):
+            segs.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    segs.append("".join(cur))
+    return [seg for seg in segs if seg.strip()]
+
+
+REDIRECT_OPS = {">", ">>", ">|", "<", "<>", ">&", "<&", "&>", "&>>"}
+
+
 def command_words(seg):
-    """The words of a segment's first simple command: no comment, and nothing
-    from the first pipe or redirection on (`| grep -- --help` is not an
-    argument of the command before it)."""
-    seg = strip_comment(seg)
-    while True:  # a subshell, or redirections, before the command
-        stripped = seg.lstrip().lstrip("(")
-        m = LEADING_REDIRECT_RE.match(stripped)
-        stripped = stripped[m.end():] if m else stripped
-        if stripped == seg:
-            break
-        seg = stripped
+    """The words of a segment's first simple command, as bash passes them:
+    no comment, no redirections (wherever they stand, with their targets:
+    `2>&1 engine ...` and `engine grab 2>&1 --title ...`), and nothing from
+    the first pipe or control operator on (`| grep -- --help` is not an
+    argument of the command before it). A subshell paren is skipped."""
     try:
-        lex = shlex.shlex(seg, posix=True, punctuation_chars=True)
+        lex = shlex.shlex(strip_comment(seg), posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         lex.commenters = ""
-        words = list(lex)
+        tokens = list(lex)
     except ValueError:
         return None
-    for i, wd in enumerate(words):
-        if wd and set(wd) <= set("|&;<>()"):
-            return words[:i]
+    words, i = [], 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in REDIRECT_OPS:
+            if words and words[-1].isdigit():  # the fd of `2>`
+                words.pop()
+            i += 2  # the operator and its target
+            continue
+        if tok and set(tok) <= set("()") and not words:
+            i += 1  # a subshell opening the segment
+            continue
+        if tok and set(tok) <= set("|&;<>()"):
+            break
+        words.append(tok)
+        i += 1
     return words
 
 
@@ -738,13 +788,13 @@ def session_engine_ids(sess):
             inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
         grabs, only_grabs = [], True
-        for seg in re.split(r"&&|\|\||;|\n", HEREDOC_RE.sub("\n", c.cmd)):  # a here-document is data
+        for seg in split_segments(c.cmd):
             w = command_words(seg)
             if w is None:
                 only_grabs = False
                 continue
             if "engine" not in [os.path.basename(x) for x in w[:3]]:
-                if w and w[0] not in QUIET_BUILTINS:
+                if w and w[0] not in QUIET_BUILTINS and not all(re.match(r"[A-Za-z_]\w*=", x) for x in w):
                     only_grabs = False
                 continue
             w = w[[os.path.basename(x) for x in w].index("engine") + 1:]
@@ -821,7 +871,12 @@ def grab_tasks(calls, rep):
     for call in calls:
         found = set(call.ids)
         if len(found) < len(call.grabs) and len(call.bare) <= len(call.grabs):
-            found |= call.bare
+            # only bare ids engine knows as tasks (`| jq -r .follow.inbox`
+            # prints a UUID too)
+            for u in sorted(call.bare - found):
+                t = engine_json("task", "show", u)
+                if t:
+                    found.add(t["id"])
         out |= found
         if len(found) >= len(call.grabs) - call.refused:
             continue
