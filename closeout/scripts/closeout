@@ -727,6 +727,38 @@ def _substitution_end(cmd, i):
     return len(cmd)
 
 
+def collapse_substitutions(seg):
+    """Replace each command substitution (`$(...)`, backticks; not inside
+    single quotes) with `$SUBST`, so the word holding it stays one word for
+    the tokeniser (`TZ=$(date) engine ...`), and still reads as not
+    spelled out."""
+    out, quote, i = [], None, 0
+    while i < len(seg):
+        ch = seg[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            out.append(seg[i:i + 2])
+            i += 2
+            continue
+        elif seg.startswith("$(", i):
+            out.append("$SUBST")
+            i = _substitution_end(seg, i)
+            continue
+        elif ch == "`":
+            end = seg.find("`", i + 1)
+            out.append("$SUBST")
+            i = len(seg) if end < 0 else end + 1
+            continue
+        elif quote == '"':
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def split_segments(cmd):
     """Split a shell command into the pieces that each run a command: at
     `;`, `&&`, `||`, `&` and newlines outside quotes, with comments and
@@ -821,7 +853,8 @@ def command_words(seg):
     the first pipe or control operator on (`| grep -- --help` is not an
     argument of the command before it). A subshell paren is skipped."""
     try:
-        lex = shlex.shlex(strip_fd_numbers(strip_comment(seg)), posix=True, punctuation_chars=True)
+        lex = shlex.shlex(strip_fd_numbers(collapse_substitutions(strip_comment(seg))),
+                          posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         lex.commenters = ""
         tokens = list(lex)

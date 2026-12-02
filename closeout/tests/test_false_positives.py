@@ -203,6 +203,17 @@ class InboxIdIsNotATask(Base):
         self.assertEqual(self.co.engine_word(["if", "!", "engine", "grab"]), (2, True))
         self.assertEqual(self.co.engine_word(["echo", "engine", "grab"]), (1, False))
 
+    def test_substitution_in_an_assignment_keeps_the_command(self):
+        # Review round 14, F25.
+        for cmd in (f"TZ=$(date +%Z) engine task claim {TASK_OPEN[:8]} --by claude",
+                    f"A=`date` B=\"$(id -u) x\" engine task claim {TASK_OPEN[:8]} --by claude"):
+            sess = self.session((cmd, ""))
+            self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in self.engine_items(sess)], cmd)
+
+    def test_substitutions_collapse_to_one_unspelled_word(self):
+        self.assertEqual(self.co.command_words('engine grab --title "Update $(printf docs)" --by c'),
+                         ["engine", "grab", "--title", "Update $SUBST", "--by", "c"])
+
     def test_echoed_grab_is_no_grab(self):
         # Review round 13, F23: a preview prints, it doesn't run.
         sess = self.session(('echo engine grab --title "$title" --by claude', 'engine grab --title  --by claude\n'))
