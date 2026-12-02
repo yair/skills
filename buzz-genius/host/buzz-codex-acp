@@ -73,6 +73,7 @@ def copy(src, dst):
             return
         chunk = os.read(src, 1 << 16)
         if not chunk:
+            write_all(dst, pending)  # a last line without a newline
             return
         if repaired:
             write_all(dst, chunk)

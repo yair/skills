@@ -1,0 +1,184 @@
+"""Hermetic tests for host/buzz-codex-acp and buzz-host-update's pair check.
+
+A temporary tree stands in for /usr/local: a fake adapter that echoes what
+it reads, and fake buzz-acp scripts. No network, no root, no live services.
+Run from the skill: python3 -B -m unittest discover -s tests
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HOST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "host")
+
+# Echoes every stdin line to stdout; `--exit N` exits N at once instead.
+FAKE_ADAPTER = """#!/usr/bin/env python3
+import sys
+if sys.argv[1:2] == ["--exit"]:
+    print("bye", flush=True)
+    sys.exit(int(sys.argv[2]))
+for line in sys.stdin:
+    sys.stdout.write(line)
+    sys.stdout.flush()
+"""
+
+SPRIG_INIT = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+              "params": {"protocolVersion": 2, "clientCapabilities": {"terminal": False},
+                         "clientInfo": {"name": "buzz-acp", "version": "0.1.0"}}}
+
+
+def tree(root):
+    """root/usr/local/{libexec/buzz-codex-acp, lib/buzz/codex-acp/current/...} -> wrapper path."""
+    local = os.path.join(root, "usr/local")
+    bin_dir = os.path.join(local, "lib/buzz/codex-acp/1.0.0/node_modules/.bin")
+    os.makedirs(bin_dir)
+    os.symlink("1.0.0", os.path.join(local, "lib/buzz/codex-acp/current"))
+    with open(os.path.join(bin_dir, "codex-acp"), "w") as f:
+        f.write(FAKE_ADAPTER.replace("/usr/bin/env python3", sys.executable))
+    os.chmod(os.path.join(bin_dir, "codex-acp"), 0o755)
+    os.makedirs(os.path.join(local, "libexec"))
+    wrapper = os.path.join(local, "libexec/buzz-codex-acp")
+    shutil.copy2(os.path.join(HOST, "buzz-codex-acp"), wrapper)
+    return wrapper
+
+
+class Wrapper(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.wrapper = tree(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def through(self, data, args=()):
+        r = subprocess.run([sys.executable, self.wrapper, *args], input=data,
+                           capture_output=True, timeout=30)
+        return r.returncode, r.stdout
+
+    def test_sprig_initialize_goes_on_as_version_1(self):
+        rc, out = self.through(json.dumps(SPRIG_INIT).encode() + b"\n")
+        self.assertEqual(rc, 0)
+        sent = json.loads(out)
+        self.assertEqual(sent["params"]["protocolVersion"], 1)
+        self.assertEqual(sent["params"]["clientInfo"], SPRIG_INIT["params"]["clientInfo"])
+        self.assertEqual(sent["params"]["clientCapabilities"], SPRIG_INIT["params"]["clientCapabilities"])
+        self.assertEqual(sent["id"], 0)
+
+    def test_well_formed_version_2_is_untouched(self):
+        line = b'{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":2,' \
+               b'"info":{"name":"x","version":"1"},"capabilities":{}}}\n'
+        self.assertEqual(self.through(line), (0, line))
+
+    def test_version_1_and_other_traffic_byte_for_byte(self):
+        v1 = dict(SPRIG_INIT, params=dict(SPRIG_INIT["params"], protocolVersion=1))
+        data = (b'{"jsonrpc":"2.0","method":"note","params":{"text":"initialize"}}\n'
+                + json.dumps(v1).encode() + b"\n"
+                + b'{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"protocolVersion":2}}\n'
+                + b"not json\n" + b"tail without newline")
+        self.assertEqual(self.through(data), (0, data))
+
+    def test_only_the_first_initialize_is_repaired_and_the_rest_streams(self):
+        big = b'{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"x":"' + b"a" * 300000 + b'"}}\n'
+        again = json.dumps(dict(SPRIG_INIT, id=7)).encode() + b"\n"
+        rc, out = self.through(b"\n" + json.dumps(SPRIG_INIT).encode() + b"\n" + big + again)
+        lines = out.split(b"\n")
+        self.assertEqual(lines[0], b"")
+        self.assertEqual(json.loads(lines[1])["params"]["protocolVersion"], 1)
+        self.assertEqual(lines[2] + b"\n", big)
+        self.assertEqual(lines[3] + b"\n", again)  # already repaired once: passed as is
+
+    def test_arguments_and_exit_status_reach_the_adapter(self):
+        self.assertEqual(self.through(b"", ("--exit", "3")), (3, b"bye\n"))
+
+    def test_returns_and_leaves_nothing_while_stdin_stays_open(self):
+        t = time.time()
+        p = subprocess.Popen([sys.executable, self.wrapper, "--exit", "0"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = p.stdout.read(), p.stderr.read()  # EOF on both although stdin is open
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual((p.wait(timeout=10), out), (0, b"bye\n"))
+        self.assertLess(time.time() - t, 10)
+        deadline = time.time() + 5
+        while time.time() < deadline and self.copiers():
+            time.sleep(0.1)
+        self.assertEqual(self.copiers(), [])
+        p.stdin.close()
+
+    def copiers(self):
+        found = []
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    if self.wrapper.encode() in f.read():
+                        found.append(pid)
+            except OSError:
+                pass
+        return found
+
+
+def load_updater(root):
+    os.environ["BUZZ_HOST_TEST_ROOT"] = root
+    try:
+        loader = importlib.machinery.SourceFileLoader("buzz_host_update", os.path.join(HOST, "buzz-host-update"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+    finally:
+        del os.environ["BUZZ_HOST_TEST_ROOT"]
+
+
+class Pair(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.u = load_updater(self.root)
+        for comp in ("sprig", "codex-acp"):
+            os.makedirs(f"{self.u.LIB}/{comp}/x")
+            os.symlink("x", f"{self.u.LIB}/{comp}/current")
+        os.makedirs(self.u.BIN)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def fake_buzz_acp(self, body):
+        path = f"{self.u.BIN}/buzz-acp"
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def test_links_codex_acp_to_the_wrapper(self):
+        self.u.link_bins()
+        self.assertEqual(os.readlink(f"{self.u.BIN}/codex-acp"), self.u.SHIM)
+        self.assertEqual(self.u.SHIM, self.root + "/usr/local/libexec/buzz-codex-acp")
+
+    def test_pair_passes_on_a_method_list(self):
+        self.fake_buzz_acp('[ "$1 $2 $3" = "auth-methods --agent-command ' + self.u.BIN
+                           + '/codex-acp" ] && echo \'{"methods": []}\'')
+        self.u.pair_smoke()
+
+    def test_pair_fails_on_the_initialize_error(self):
+        self.fake_buzz_acp('echo "Error: agent initialize failed: Agent reported error (code -32602): '
+                           'Invalid params" >&2; exit 1')
+        with self.assertRaisesRegex(RuntimeError, "-32602"):
+            self.u.pair_smoke()
+
+    def test_pair_fails_on_unexpected_output(self):
+        self.fake_buzz_acp("echo hello")
+        with self.assertRaises(RuntimeError):
+            self.u.pair_smoke()
+
+    def test_pair_not_checked_until_both_are_installed(self):
+        os.unlink(f"{self.u.LIB}/codex-acp/current")
+        self.fake_buzz_acp("exit 1")
+        self.u.pair_smoke()
+
+
+if __name__ == "__main__":
+    unittest.main()
