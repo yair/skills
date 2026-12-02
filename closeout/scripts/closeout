@@ -665,6 +665,30 @@ def option(words, name):
     return None
 
 
+def command_words(seg):
+    """The words of a segment's first simple command: no comment, and nothing
+    from the first pipe or redirection on (`| grep -- --help` is not an
+    argument of the command before it)."""
+    try:
+        lex = shlex.shlex(seg, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        lex.commenters = "#"
+        words = list(lex)
+    except ValueError:
+        return None
+    while words and set(words[0]) <= set("("):  # a subshell opening the segment
+        words = words[1:]
+    for i, wd in enumerate(words):
+        if wd and set(wd) <= set("|&;<>()"):
+            return words[:i]
+    return words
+
+
+def same_title(a, b):
+    """Titles equal as engine stores them: it trims the one it is given."""
+    return isinstance(a, str) and isinstance(b, str) and a.split() == b.split()
+
+
 def session_engine_ids(sess):
     """Task (or change) ids this session acted on as owner/claimant, tasks it
     merely filed, and (title, actor, time) of grabs whose output lost the
@@ -676,9 +700,8 @@ def session_engine_ids(sess):
             inboxes.add(m.group(1) or m.group(2))
     for c in sess.commands:
         for seg in re.split(r"&&|\|\||;|\n", c.cmd):
-            try:
-                w = shlex.split(seg)
-            except ValueError:
+            w = command_words(seg)
+            if w is None:
                 continue
             if "engine" not in [os.path.basename(x) for x in w[:3]]:
                 continue
@@ -737,7 +760,7 @@ def check_engine(sess, rep, actor):
                 continue
             for t in open_tasks:
                 claimed = t.get("claimed_by") or ""
-                if t.get("title") == title and claimed.split(":")[0] == by.split(":")[0]:
+                if same_title(t.get("title"), title) and claimed.split(":")[0] == by.split(":")[0]:
                     acted.add(t["id"])
     mrs = engine_json("mr", "list") or []
     tasks, seen = [], set()

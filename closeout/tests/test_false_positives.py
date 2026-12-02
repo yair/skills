@@ -152,6 +152,30 @@ class InboxIdIsNotATask(Base):
         items = self.engine_items(sess)
         self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
 
+    def test_grab_with_a_comment_mentioning_help_still_claims(self):
+        # Review round 3, F5: a shell comment is not an argument.
+        out = json.dumps({"ok": True, "task": TASK_OPEN}, indent=1)
+        sess = self.session(('engine grab --title "open work" --by claude # see engine grab --help', out))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_grab_piped_through_a_help_grep_still_claims(self):
+        out = json.dumps({"ok": True, "task": TASK_OPEN}, indent=1)
+        sess = self.session(('engine grab --title "open work" --by claude 2>&1 | grep -v -- --help', out))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
+    def test_engine_in_a_subshell_is_still_read(self):
+        sess = self.session((f"( engine task claim {TASK_OPEN[:8]} --by claude 2>&1 | tail -3 )", ""),
+                            (f"(engine submit 97623d1a --by claude)", ""))
+        self.assertEqual(self.co.session_engine_ids(sess)[0], {TASK_OPEN[:8], "97623d1a"})
+
+    def test_tailed_grab_with_padded_title_is_found(self):
+        # Review round 3, F6: engine trims the title it stores.
+        sess = self.session(('engine grab --title " open work " --by claude | tail -30', GRAB_TAIL))
+        items = self.engine_items(sess)
+        self.assertIn(("FAIL", TASK_OPEN), [(i[0], i[1]) for i in items])
+
     def test_grab_help_is_no_grab(self):
         sess = self.session(("engine grab --help 2>&1 | head -40", "usage: engine grab [-h] --title TITLE --by BY"))
         items = self.engine_items(sess)
