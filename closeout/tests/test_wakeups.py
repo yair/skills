@@ -50,7 +50,7 @@ class Wakeups(Base):
         os.chmod(os.path.join(bindir, "crontab"), 0o755)
         self.cron = os.path.join(self.tmp.name, "crontab.txt")
         os.environ["FAKE_CRONTAB"] = self.cron
-        for k in ("T3CODE_HOME", "XDG_STATE_HOME"):
+        for k in ("T3CODE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
             os.environ.pop(k, None)
         d = os.path.join(self.tmp.name, ".t3", "userdata")
         os.makedirs(d)
@@ -202,7 +202,29 @@ class Wakeups(Base):
         with open(os.path.join(cfg, "other"), "w") as f:
             f.write(OTHER_THREAD + "\n")
         rep = self.wake()
-        self.assertEqual(self.keys(rep), ["crontab:2", "file:" + os.path.join(cfg, "thread-id")])
+        self.assertEqual(self.keys(rep), ["crontab:2", "file:" + os.path.realpath(os.path.join(cfg, "thread-id"))])
+
+    def test_user_units_outside_dot_config_are_scanned(self):
+        # Review round 3 F1: systemd also loads $XDG_DATA_HOME/systemd/user,
+        # and the config directory follows $XDG_CONFIG_HOME.
+        units = os.path.join(self.tmp.name, ".local", "share", "systemd", "user")
+        os.makedirs(units)
+        unit = os.path.join(units, "poll.service")
+        with open(unit, "w") as f:
+            f.write(f"[Service]\nExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
+        xdg = os.path.join(self.tmp.name, "xdgconf")
+        os.makedirs(xdg)
+        with open(os.path.join(xdg, "thread-id"), "w") as f:
+            f.write(THREAD + "\n")
+        os.environ["XDG_CONFIG_HOME"] = xdg
+        self.assertEqual(self.keys(self.wake()),
+                         ["file:" + os.path.realpath(unit), "file:" + os.path.realpath(os.path.join(xdg, "thread-id"))])
+        data = os.path.join(self.tmp.name, "xdgdata", "systemd", "user")
+        os.makedirs(data)
+        with open(os.path.join(data, "other.timer"), "w") as f:
+            f.write(f"# {INBOX}\n")
+        os.environ["XDG_DATA_HOME"] = os.path.join(self.tmp.name, "xdgdata")
+        self.assertIn("file:" + os.path.realpath(os.path.join(data, "other.timer")), self.keys(self.wake()))
 
     def test_helper_state_dir_is_info(self):
         d = os.path.join(self.tmp.name, ".local", "state", "t3-inbox", "gh-watch", THREAD)

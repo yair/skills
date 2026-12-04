@@ -1491,7 +1491,6 @@ def check_processes(sess, rep, harness_pid):
 # cron senders such as the t3-inbox helpers. Each one is a WAKE item, a
 # question for the user. The checker only reads; it never ends one.
 
-WAKE_FILE_ROOTS = (".config",)
 WAKE_FILE_MAX = 64 * 1024
 WAKE_SCAN_BUDGET = 3.0
 WAKE_SENDER_DAYS = 14
@@ -1551,10 +1550,25 @@ def _matched(line, needles):
     return None
 
 
+def wake_file_roots():
+    """Where a sender's configuration lives: the XDG config directory
+    (~/.config; systemd user units in it too) and systemd's other per-user
+    unit directory, $XDG_DATA_HOME/systemd/user (~/.local/share/...)."""
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+    roots = []
+    for r in (config, os.path.join(HOME, ".config"), os.path.join(data, "systemd", "user")):
+        r = os.path.realpath(r)
+        if os.path.isdir(r) and not any(r == x or r.startswith(x + os.sep) for x in roots):
+            roots.append(r)
+    return roots
+
+
 def files_naming(needles, budget=WAKE_SCAN_BUDGET):
-    """Crontab lines and small files under ~/.config (systemd user units
-    included) that contain the thread id or an inbox id: where a sender is
-    configured. Returns [(key, where, what matched)]; never a line's text."""
+    """Crontab lines and small files under the config and systemd user-unit
+    directories (wake_file_roots) that contain the thread id or an inbox id:
+    where a sender is configured. Returns [(key, where, what matched)];
+    never a line's text."""
     hits, deadline = [], time.time() + budget
     rc, out, _ = run(["crontab", "-l"], timeout=5)
     if rc == 0:
@@ -1564,15 +1578,14 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
             what = _matched(line, needles)
             if what:
                 hits.append((f"crontab:{n}", f"crontab line {n}", what))
-    for root in WAKE_FILE_ROOTS:
-        base = os.path.join(HOME, root)
+    for base in wake_file_roots():
         for d, dirs, files in os.walk(base):
             if d[len(base):].count(os.sep) >= 4:
                 dirs[:] = []
             dirs[:] = sorted(x for x in dirs if not x.startswith("."))
             for f in sorted(files):
                 if time.time() > deadline:
-                    hits.append(("scan", "", f"~/{root} scan stopped after {budget:.0f}s"))
+                    hits.append(("scan", "", f"{short(base)} scan stopped after {budget:.0f}s"))
                     return hits
                 path = os.path.join(d, f)
                 try:
