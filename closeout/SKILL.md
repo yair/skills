@@ -1,6 +1,6 @@
 ---
 name: closeout
-description: Close out an agent session cleanly before it is settled or abandoned. Checks that everything the session meant to do is done, filed as an Engine task, or a brain todo; that its Engine tasks and MRs are landed or deliberately parked; that it left no uncommitted files, unsubmitted commits, undeployed changes or running jobs; that what it learned is in brain; and finishes with a debrief filed to brain. Fails with a numbered list of exactly what is left, and halts to ask about other sessions' mess it finds on the way. Use when the user says "closeout", "close out", "wrap up", "are we done here", "can I settle this", "what's left in this session", or at the natural end of a session's work.
+description: Close out an agent session cleanly before it is settled or abandoned. Checks that everything the session meant to do is done, filed as an Engine task, or a brain todo; that its Engine tasks and MRs are landed or deliberately parked; that it left no uncommitted files, unsubmitted commits, undeployed changes or running jobs; asks about anything that can still wake its T3 thread once settled (Engine follows, scheduled tasks, cron senders); that what it learned is in brain; and finishes with a debrief filed to brain. Fails with a numbered list of exactly what is left, and halts to ask about other sessions' mess it finds on the way. Use when the user says "closeout", "close out", "wrap up", "are we done here", "can I settle this", "what's left in this session", or at the natural end of a session's work.
 ---
 
 # closeout — leave a session settled, or say exactly why not
@@ -27,7 +27,8 @@ closeout check
 ```
 
 The first line is the verdict: `CLEAN`, `NEEDS WORK (…)` (exit 1) or
-`NEEDS YOU (n item(s) from other sessions)` (exit 2). Numbered lines are
+`NEEDS YOU (n item(s) from other sessions, m wake-up(s) to decide)` (exit 2).
+Numbered lines are
 open items, each with a `->` next action. What it checks:
 
 | area | what blocks |
@@ -38,6 +39,7 @@ open items, each with a `->` next action. What it checks:
 | live | files written outside any repository, unless a repository owns an identical copy |
 | procs | shell jobs the session started that are still running |
 | FOREIGN | dirty files in the same repositories that this session did not write |
+| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox; T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs (PR watches) reporting to it; crontab lines and files under `~/.config` (systemd user units included) that name the thread or its inbox. Each one is a question for the user (step 4), never something to end on your own. Recent inbox senders are listed as INFO |
 | PARKED | never blocks: untracked files hidden only by the repository's local `.git/info/exclude`. It is listed every time on purpose, as a reminder |
 
 Authorship comes from the transcript: tool writes (Write/Edit/apply_patch),
@@ -84,15 +86,17 @@ Do these without asking, using the session's own Engine actor:
   repository's rules let the session land
 - file Engine tasks and brain todos for intents that are unambiguous
 - write the brain entries from the knowledge list
-- stop background jobs, monitors and session crons this session started
-  and no longer needs
+- stop background jobs and monitors this session started and no longer
+  needs. Wake-ups (step 4) are different: they are the user's call, even
+  the ones this session made
 - remove worktrees whose task is done (`engine worktree rm`)
 - finish the session's *own* routine flow when the work is already
   complete and verified: commit on its task branch and `engine submit`
 
 Never do these on your own: discard or delete work, push to a remote
 outside the Engine landing flow, deploy to a live system, adjudicate a
-change, decide an ambiguous intent, or touch another session's files.
+change, decide an ambiguous intent, touch another session's files, or end,
+move or pause anything that can wake the thread.
 Those go to the user. When it is unclear which side something falls on,
 ask. Asking costs a turn; guessing wrong can lose work.
 
@@ -100,7 +104,7 @@ Then run `closeout check` again.
 
 ## 4. Stop and ask: what is still open
 
-If anything is open (own blockers, unresolved sweep items, or FOREIGN
+If anything is open (own blockers, unresolved sweep items, FOREIGN or WAKE
 items), **stop before the debrief**. For FOREIGN items, first find who
 left them. The search is bounded by `--budget`, 20 seconds by default.
 Pass all the paths in one call:
@@ -139,6 +143,80 @@ For each FOREIGN item, offer these options:
 - **leave deliberately**: file an Engine task for it if none exists, or
   name the task that does
 
+### Wake-ups: what can still post into the thread
+
+Settling a T3 thread doesn't stop what posts into it, and each post makes
+it active again. The user then has to come back and ask it to unfollow.
+So before the debrief, list every automation that can post into this
+session's thread and ask the user about each one. **Never end, move or
+pause one on your own**, not even one this session made, and not even a
+follow that Engine opened by itself when this session ran `task new`,
+`claim`, `grab` or `submit`.
+
+The checker's WAKE items are the start. Then check what it can't see:
+
+- **T3 scheduled tasks**, with T3's `list_scheduled_tasks` tool (pass
+  `environmentId` for a thread on another machine). Anything bound to this
+  thread that the checker didn't list is a wake-up too.
+- **PR watches and delegated work**: a `watch_pull_request` still in
+  force (`unwatch_pull_request` ends it), or a `delegate_task` child still
+  running (`task_status`). Its completion reports back here.
+- **The harness's own schedules**: session crons and `/loop` wake-ups
+  (Claude Code: `CronList`).
+- **Inbox URLs this session handed out**: to a poller, another host,
+  another account's crontab, another session. The digest shows them. The
+  checker reads only this account's crontab and `~/.config`.
+- **INFO inbox senders** that look like automations and match nothing
+  above, such as a poller that reads its thread id from somewhere else.
+
+For each one, offer:
+
+- **keep it**: snooze the thread instead of settling it, until the time
+  the user wants to see what the wake-up brought, at or after it fires
+  (T3's `t3_thread_organize` with `snooze` and `snoozedUntil`), or leave
+  it unsettled. Settling and keeping don't mix: the next post un-settles
+  the thread anyway (see below).
+- **move it**: a scheduled task whose prompt stands on its own can run in
+  a new thread per run (`schedule_task` with its `scheduledTaskId` and
+  `bindToCurrentThread: false`); a follow can go to another inbox
+  (`engine task follow ID --inbox URL --by ACTOR`, then `engine task
+  unfollow` here); a cron sender can point at another thread, such as a
+  desk thread.
+- **stop it**: `engine task unfollow ID --by ACTOR --inbox INBOX` (the WAKE
+  line gives the exact command), `delete_scheduled_task` or
+  `enabled: false`, remove the cron line, `unwatch_pull_request`,
+  `task_cancel`.
+
+**What settling and snoozing do to a scheduled task** (tested on T3
+0.1.13, 2026-12-05, with a throwaway thread and a `once` task each):
+
+- **Settled thread:** the task still fires on time and the run happens.
+  The run **un-settles** the thread: T3 clears `settledOverride` and sets
+  `unsettledAt` to the run's start, so it is back in the active list.
+- **Snoozed thread:** the task still fires on time and the run happens.
+  The thread **stays snoozed**, `snoozedUntil` unchanged, and comes back
+  with the result when the snooze ends.
+- A fired `once` task deletes itself; only the run remains.
+
+So for a wake-up the user keeps, snooze rather than settle. An inbox post
+(Engine follow, cron sender) is a run of the thread's inbox, a webhook
+scheduled task, and should behave the same way. That case was not tested
+separately.
+
+List them in the same NEEDS YOU report, for example:
+
+```
+5. Engine follow of task 317c5f90 (landed, done, …) — it will wake this thread when the task lands.
+   Keep (leave unsettled / snooze) / move to another inbox / unfollow?
+6. T3 scheduled task "OC pre-upgrade backup" (once at 2026-12-11 09:00 UTC), bound to this thread.
+   Keep and snooze until then / move to a new thread per run / delete?
+```
+
+Act on each answer, then run the checker again. Ack each wake-up the user
+keeps, by the key `--json` shows (`follow:ID`, `schedule:ID`, `crontab:N`,
+`file:PATH`; an id prefix such as `follow:317c5f90` or a glob such as
+`follow:*` works), and put it in the debrief.
+
 Repeat any PARKED lines at the end of the report, in one line each. They
 are not questions, only reminders.
 
@@ -169,10 +247,16 @@ The body is plain prose under these headings, each short:
 - **Learned**: brain entries written, with ids.
 - **Left open deliberately**: each acked item, why, and who owns it now,
   plus the PARKED files still present.
+- **Wake-ups kept**: each automation that can still post into the
+  thread, when it fires, what the user chose (left unsettled, or snoozed
+  until when), and what was moved or stopped instead.
 - **Session**: harness, full session id (never shortened), T3 thread title, transcript path.
 
 Show the user the same debrief, then end with one line: *Debrief filed
-(brain <id>). Safe to settle.*
+(brain <id>). Safe to settle.* When the user kept a wake-up, say what
+to do instead of settling, for example *Debrief filed (brain <id>).
+Snooze until 2026-12-11 09:00 rather than settling: a scheduled task
+wakes this thread then.*
 
 If the session goes on afterwards, run closeout again at its new end.
 The new debrief supersedes this one.

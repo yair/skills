@@ -46,6 +46,9 @@ elif a[:2] == ["mr", "list"]:
 elif a[:2] == ["task", "list"]:
     print(json.dumps([t for t in db["tasks"] if t["status"] not in ("done", "abandoned")]))
 elif a[:3] == ["repo", "lock", "status"]: print(json.dumps({"locks": []}))
+elif a[:2] == ["task", "follows"]:
+    if db.get("follows_fail"): sys.stderr.write("engine: timed out\n"); sys.exit(1)
+    print(json.dumps({"follows": db.get("follows", [])}))
 elif a[:2] == ["repo", "show"]:
     r = db.get("repos", {}).get(a[2])
     if r is None: sys.stderr.write("engine: no repo entry matching '%s'\n" % a[2]); sys.exit(1)

@@ -7,7 +7,8 @@
   closeout session [--session ID]
 
 `check` exits 0 when the session is clean, 1 when it has blockers of its own,
-2 when the only open items are other sessions' mess, 3 on a usage or
+2 when the only open items need the user (other sessions' mess, or automations
+that can wake the session's T3 thread), 3 on a usage or
 environment error. It never changes anything; the skill's procedure does.
 """
 
@@ -27,7 +28,6 @@ from dataclasses import dataclass, field
 HOME = os.path.expanduser("~")
 CLAUDE_PROJECTS = os.path.join(HOME, ".claude", "projects")
 CODEX_SESSIONS = os.path.join(HOME, ".codex", "sessions")
-T3_DB = os.path.join(HOME, ".t3", "userdata", "state.sqlite")
 DECLARATION = ".closeout.json"
 UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 SHORT_ID_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f-]{1,28})?$")
@@ -403,12 +403,54 @@ def git_scope_dirs(cmd, cwd):
 # --------------------------------------------------------------------------
 # T3
 
+def t3_home():
+    return os.environ.get("T3CODE_HOME") or os.path.join(HOME, ".t3")
+
+
+def t3_connect():
+    """(read-only connection, 2 or 1) to T3's database, or (None, None).
+    T3 0.1.x keeps it in userdata/statev2.sqlite (v2 projections); older T3
+    kept userdata/state.sqlite."""
+    for version, name in ((2, "statev2.sqlite"), (1, "state.sqlite")):
+        path = os.path.join(t3_home(), "userdata", name)
+        if os.path.exists(path):
+            try:
+                return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2), version
+            except sqlite3.Error:
+                return None, None
+    return None, None
+
+
+def _thread_info(tid, title, status, payload):
+    return {"thread": tid, "title": title, "status": status or "",
+            "settled": payload.get("settledOverride") == "settled",
+            "snoozed_until": payload.get("snoozedUntil"),
+            "archived": bool(payload.get("archivedAt"))}
+
+
 def t3_threads():
-    """Map provider session id -> {title, status, settled, archived} (read-only)."""
-    if not os.path.exists(T3_DB):
+    """Map provider session id -> {thread, title, status, settled, snoozed_until,
+    archived} (read-only)."""
+    con, version = t3_connect()
+    if con is None:
         return {}
+    out = {}
     try:
-        con = sqlite3.connect(f"file:{T3_DB}?mode=ro", uri=True, timeout=2)
+        if version == 2:
+            rows = con.execute(
+                "select t.thread_id, t.title, t.payload_json, p.status, p.payload_json "
+                "from orchestration_v2_projection_threads t "
+                "join orchestration_v2_projection_provider_threads p using(thread_id) "
+                "where t.deleted_at is null").fetchall()
+            for tid, title, payload, status, ppayload in rows:
+                try:
+                    tp, pp = json.loads(payload or "{}"), json.loads(ppayload or "{}")
+                except json.JSONDecodeError:
+                    continue
+                native = (pp.get("nativeThreadRef") or {}).get("nativeId")
+                if native and native != tid:
+                    out[native] = _thread_info(tid, title, status, tp)
+            return out
         rows = con.execute(
             "select t.thread_id, t.title, coalesce(s.status, ''), t.settled_at, t.archived_at, "
             "r.resume_cursor_json, s.provider_session_id, s.provider_thread_id "
@@ -416,10 +458,10 @@ def t3_threads():
             "left join projection_thread_sessions s using(thread_id) "
             "left join provider_session_runtime r using(thread_id) "
             "where t.deleted_at is null").fetchall()
-        con.close()
     except sqlite3.Error:
         return {}
-    out = {}
+    finally:
+        con.close()
     for tid, title, status, settled, archived, cursor, psid, ptid in rows:
         keys = {psid, ptid}
         try:
@@ -428,7 +470,7 @@ def t3_threads():
         except json.JSONDecodeError:
             pass
         info = {"thread": tid, "title": title, "status": status, "settled": bool(settled),
-                "archived": bool(archived)}
+                "snoozed_until": None, "archived": bool(archived)}
         for k in keys:
             if k and k != tid:
                 out[k] = info
@@ -455,12 +497,16 @@ def live_session_ids():
 
 @dataclass
 class Item:
-    level: str        # FAIL, AUTO, FOREIGN, PARKED, OK, INFO
+    level: str        # FAIL, AUTO, FOREIGN, WAKE, PARKED, OK, INFO
     area: str
     key: str
     text: str
     action: str = ""
     acked: bool = False
+
+
+# Levels that keep a session open until fixed or acked.
+ASKABLE = ("FAIL", "AUTO", "FOREIGN", "WAKE")
 
 
 class Report:
@@ -470,7 +516,7 @@ class Report:
 
     def add(self, level, area, key, text, action=""):
         it = Item(level, area, key, text, action)
-        if level in ("FAIL", "AUTO", "FOREIGN") and any(fnmatch.fnmatch(key, a) or key.startswith(a) for a in self.acks):
+        if level in ASKABLE and any(fnmatch.fnmatch(key, a) or key.startswith(a) for a in self.acks):
             it.acked = True
         self.items.append(it)
         return it
@@ -1438,6 +1484,220 @@ def check_processes(sess, rep, harness_pid):
 
 
 # --------------------------------------------------------------------------
+# check: wake-ups
+#
+# Settling a T3 thread doesn't stop what posts into it: Engine follows on its
+# inbox, T3 scheduled tasks bound to it, delegated work reporting back, and
+# cron senders such as the t3-inbox helpers. Each one is a WAKE item, a
+# question for the user. The checker only reads; it never ends one.
+
+WAKE_FILE_ROOTS = (".config",)
+WAKE_FILE_MAX = 64 * 1024
+WAKE_SCAN_BUDGET = 3.0
+WAKE_SENDER_DAYS = 14
+DONE_STATES = {"completed", "complete", "succeeded", "failed", "cancelled", "canceled",
+               "interrupted", "stopped", "ended", "error", "errored", "done"}
+
+
+def _q(con, sql, args=()):
+    try:
+        return con.execute(sql, args).fetchall(), None
+    except sqlite3.Error as e:
+        return [], str(e)
+
+
+def describe_schedule(sched, next_run):
+    kind = sched.get("type")
+    if kind == "once":
+        return f"once at {sched.get('runAt') or next_run}"
+    if kind == "interval":
+        return f"every {int(sched.get('everyMs') or 0) // 60000} min, next {next_run or '?'}"
+    if kind == "fixed_time":
+        days = sched.get("weekdays")
+        return f"daily at {sched.get('timeOfDay')}" + (f" on weekdays {days}" if days else "") + \
+            f", next {next_run or '?'}"
+    if kind == "webhook":
+        return "webhook: fires on every POST to its URL"
+    return str(kind)
+
+
+def pending_schedule(sched, enabled, next_run, last_run):
+    """True when a scheduled task can still post: enabled and, for a one-shot,
+    not yet run."""
+    if not enabled:
+        return False
+    if sched.get("type") == "once":
+        return bool(next_run) or not last_run
+    return True
+
+
+def wake_needles(thread, inboxes):
+    return [n for n in [thread, *inboxes] if n]
+
+
+def files_naming(needles, budget=WAKE_SCAN_BUDGET):
+    """Crontab lines and small files under ~/.config (systemd user units
+    included) that contain the thread id or an inbox id: where a sender is
+    configured. Returns [(key, where, line)]."""
+    hits, deadline = [], time.time() + budget
+    rc, out, _ = run(["crontab", "-l"], timeout=5)
+    if rc == 0:
+        for n, line in enumerate(out.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            if any(x in line for x in needles):
+                hits.append((f"crontab:{n}", f"crontab line {n}", line.strip()))
+    raw = [x.encode() for x in needles]
+    for root in WAKE_FILE_ROOTS:
+        base = os.path.join(HOME, root)
+        for d, dirs, files in os.walk(base):
+            if d[len(base):].count(os.sep) >= 4:
+                dirs[:] = []
+            dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+            for f in sorted(files):
+                if time.time() > deadline:
+                    hits.append(("scan", "", f"~/{root} scan stopped after {budget:.0f}s"))
+                    return hits
+                path = os.path.join(d, f)
+                try:
+                    if not os.path.isfile(path) or os.path.getsize(path) > WAKE_FILE_MAX:
+                        continue
+                    with open(path, "rb") as fh:
+                        data = fh.read()
+                except OSError:
+                    continue
+                for n, line in enumerate(data.splitlines(), 1):
+                    if any(x in line for x in raw):
+                        hits.append((f"file:{path}", f"{short(path)}:{n}",
+                                     line.decode(errors="replace").strip()[:160]))
+                        break
+    return hits
+
+
+def clean_text(x, limit=80):
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(x))[:limit]
+
+
+def check_wakeups(sess, rep, th):
+    tid = (th or {}).get("thread")
+    if not tid:
+        rep.add("INFO", "wake", "wake", "no T3 thread found for this session: T3 wake-ups not checked",
+                "if it is a T3 thread, check list_scheduled_tasks and `engine task follows --mine` by hand")
+        return
+    con, version = t3_connect()
+    if con is not None and version != 2:
+        con.close()
+    if con is None or version != 2:
+        rep.add("INFO", "wake", "wake", "T3's database predates scheduled tasks here: wake-ups not checked")
+        return
+    try:
+        _check_wakeups(rep, con, tid)
+    finally:
+        con.close()
+
+
+def _check_wakeups(rep, con, tid):
+    found = 0
+    rows, err = _q(con, "select task_id, title, enabled, schedule_json, next_run_at, last_run_at "
+                        "from scheduled_tasks where thread_id = ?", (tid,))
+    if err:
+        rep.add("INFO", "wake", "schedules", f"T3 scheduled tasks unreadable ({err}); check list_scheduled_tasks")
+    inboxes = []
+    for task, title, enabled, sched_json, next_run, last_run in rows:
+        try:
+            sched = json.loads(sched_json or "{}")
+        except json.JSONDecodeError:
+            sched = {}
+        if sched.get("type") == "webhook" and title == "Inbox":
+            inboxes.append(task)  # the thread's own t3-inbox: its senders are what count
+            continue
+        what = f"T3 scheduled task \"{clean_text(title)}\" ({describe_schedule(sched, next_run)})"
+        if not pending_schedule(sched, enabled, next_run, last_run):
+            rep.add("INFO", "wake", "schedule:" + task,
+                    what + (" is paused" if not enabled else " has already run") + ": it won't post")
+            continue
+        found += 1
+        rep.add("WAKE", "wake", "schedule:" + task, what + " posts into this thread",
+                "ask: keep it (leave the thread unsettled, or snooze it until it fires) / move it "
+                "(schedule_task with bindToCurrentThread: false runs it in a new thread, if its prompt "
+                f"stands alone) / stop it (delete_scheduled_task {task}, or enabled: false)")
+
+    follows = engine_json("task", "follows") if (inboxes and have("engine")) else {"follows": []}
+    if follows is None:
+        rep.add("INFO", "wake", "follows", "engine task follows failed: Engine follows not checked",
+                "engine task follows --mine")
+    else:
+        for f in (follows or {}).get("follows", []):
+            if f.get("inbox") not in inboxes:
+                continue
+            found += 1
+            task = f.get("task", "")
+            t = engine_json("task", "show", task) or {}
+            title = clean_text(t.get("title") or "?", 70)
+            events = ", ".join(f.get("events") or []) or "?"
+            rep.add("WAKE", "wake", "follow:" + task,
+                    f"Engine follow of task {task[:8]} ({t.get('status') or '?'}: {title}), "
+                    f"held by {f.get('actor')}; Engine posts here on: {events}",
+                    "ask: keep it (leave the thread unsettled, or snooze it) / move it (engine task follow "
+                    f"{task[:8]} --inbox <other inbox URL> --by ACTOR, then unfollow here) / stop it "
+                    f"(engine task unfollow {task[:8]} --by {f.get('actor')} --inbox {f.get('inbox')})")
+
+    rows, _ = _q(con, "select subagent_id, child_thread_id, status, origin from "
+                      "orchestration_v2_projection_subagents where thread_id = ? and completed_at is null", (tid,))
+    for sid, child, status, origin in rows:
+        if (status or "").lower() in DONE_STATES:
+            continue
+        found += 1
+        rep.add("WAKE", "wake", "delegate:" + (child or sid),
+                f"delegated work {child or sid} ({origin or '?'}, {status or '?'}) reports back into this thread",
+                "ask: wait for it / cancel it (task_cancel) / let it report to a thread left unsettled")
+    rows, _ = _q(con, "select run_id, workflow, title, status from workflow_runs where ended_at is null "
+                      "and (instr(coalesce(input_json, ''), ?) or instr(coalesce(subject_json, ''), ?) "
+                      "or instr(coalesce(tags_json, ''), ?))", (tid, tid, tid))
+    for run_id, workflow, title, status in rows:
+        found += 1
+        rep.add("WAKE", "wake", "workflow:" + run_id,
+                f"T3 workflow run {clean_text(title or workflow)} ({status or '?'}) names this thread "
+                "(a PR watch or a workflow): it can post here",
+                "ask: keep it (leave the thread unsettled) / stop it (unwatch_pull_request, or t3_workflow_stop)")
+
+    for key, where, line in files_naming(wake_needles(tid, inboxes)):
+        if key == "scan":
+            rep.add("INFO", "wake", key, line)
+            continue
+        found += 1
+        rep.add("WAKE", "wake", key,
+                f"{where} names this thread or its inbox, so a sender may post here: {clean_text(line, 120)}",
+                "ask: keep it (leave the thread unsettled, or snooze it) / move it (point it at another "
+                "thread) / stop it (remove the cron line or the file)")
+    state = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "t3-inbox")
+    for d in sorted(glob.glob(os.path.join(state, "*", glob.escape(tid)))):
+        rep.add("INFO", "wake", "state:" + d,
+                f"{short(d)}: a t3-inbox helper has run for this thread; if its cron line is gone, so is the sender")
+
+    if inboxes:
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - WAKE_SENDER_DAYS * 86400))
+        marks = ",".join("?" * len(inboxes))
+        rows, _ = _q(con, f"select body, received_at from scheduled_task_webhook_deliveries "
+                          f"where task_id in ({marks}) and received_at >= ? and outcome = 'accepted'",
+                     (*inboxes, since))
+        senders = {}
+        for body, at in rows:
+            try:
+                who = json.loads(body or "{}").get("from") or "(no from)"
+            except (json.JSONDecodeError, AttributeError):
+                who = "(unreadable)"
+            n, last = senders.get(who, (0, ""))
+            senders[who] = (n + 1, max(last, at or ""))
+        for who, (n, last) in sorted(senders.items(), key=lambda x: -x[1][0]):
+            rep.add("INFO", "wake", "sender:" + clean_text(who, 40),
+                    f"inbox sender in the last {WAKE_SENDER_DAYS} days: \"{clean_text(who)}\" x{n}, last {last[:16]}",
+                    "if it is an automation not listed above, ask about it as well")
+    if not found:
+        rep.add("OK", "wake", "wake", "nothing found that can post into this session's T3 thread")
+
+
+# --------------------------------------------------------------------------
 # whose
 
 def transcripts_active_at(ts, slack=3600):
@@ -1694,15 +1954,18 @@ def cmd_check(args):
     check_engine(sess, rep, actor)
     check_deploy(sess, rep, repo_trees, routing)
     check_processes(sess, rep, harness)
-
     threads = t3_threads()
     th = threads.get(sess.id, {})
+    check_wakeups(sess, rep, th)
+
     fails, autos, foreign = rep.open("FAIL"), rep.open("AUTO"), rep.open("FOREIGN")
-    acked = [i for i in rep.items if i.acked]
+    wakes = rep.open("WAKE")
     if fails or autos:
-        verdict, code = f"NEEDS WORK ({len(fails)} blocker(s), {len(autos)} doable without you, {len(foreign)} foreign)", 1
-    elif foreign:
-        verdict, code = f"NEEDS YOU ({len(foreign)} item(s) from other sessions)", 2
+        verdict, code = (f"NEEDS WORK ({len(fails)} blocker(s), {len(autos)} doable without you, "
+                         f"{len(foreign)} foreign, {len(wakes)} wake-up(s))"), 1
+    elif foreign or wakes:
+        verdict, code = (f"NEEDS YOU ({len(foreign)} item(s) from other sessions, "
+                         f"{len(wakes)} wake-up(s) to decide)"), 2
     else:
         verdict, code = "CLEAN", 0
 
@@ -1719,10 +1982,10 @@ def cmd_check(args):
     print(f"session {sess.id} ({sess.kind}), actor {actor or '?'}"
           + (f", T3 \"{th['title']}\"" if th else "")
           + f", repos: {', '.join(short(r) for r in sorted(repos)) or 'none'}")
-    order = {"FAIL": 0, "AUTO": 1, "FOREIGN": 2, "PARKED": 3, "INFO": 4, "OK": 5}
+    order = {"FAIL": 0, "AUTO": 1, "FOREIGN": 2, "WAKE": 3, "PARKED": 4, "INFO": 5, "OK": 6}
     n = 0
     for it in sorted(rep.items, key=lambda i: (i.acked, order[i.level], i.area)):
-        if it.level in ("FAIL", "AUTO", "FOREIGN") and not it.acked:
+        if it.level in ASKABLE and not it.acked:
             n += 1
             print(f"{n:>2}. [{it.level}] {it.area}: {it.text}")
             if it.action:
