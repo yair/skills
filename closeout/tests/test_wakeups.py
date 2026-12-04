@@ -52,6 +52,9 @@ class Wakeups(Base):
         os.environ["FAKE_CRONTAB"] = self.cron
         for k in ("T3CODE_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
             os.environ.pop(k, None)
+        self.runtime = os.path.join(self.tmp.name, "run")
+        os.makedirs(self.runtime)
+        os.environ["XDG_RUNTIME_DIR"] = self.runtime
         d = os.path.join(self.tmp.name, ".t3", "userdata")
         os.makedirs(d)
         self.t3 = os.path.join(d, "statev2.sqlite")
@@ -70,6 +73,7 @@ class Wakeups(Base):
         con.commit()
         con.close()
         self.co = load()
+        self.co.SYSTEM_SENDER_ROOTS = ()
 
     def sql(self, stmt, *args):
         con = sqlite3.connect(self.t3)
@@ -225,6 +229,55 @@ class Wakeups(Base):
             f.write(f"# {INBOX}\n")
         os.environ["XDG_DATA_HOME"] = os.path.join(self.tmp.name, "xdgdata")
         self.assertIn("file:" + os.path.realpath(os.path.join(data, "other.timer")), self.keys(self.wake()))
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return os.path.realpath(path)
+
+    def test_symlinked_unit_directory_is_scanned_at_its_target(self):
+        # Review round 4 F1: os.walk doesn't follow ~/.config/systemd/user
+        # when it is a symlink, e.g. into a dotfiles checkout.
+        unit = self.write(os.path.join(self.tmp.name, "dotfiles", "units", "poll.service"),
+                          f"[Service]\nExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
+        os.makedirs(os.path.join(self.tmp.name, ".config", "systemd"))
+        os.symlink(os.path.dirname(unit), os.path.join(self.tmp.name, ".config", "systemd", "user"))
+        self.assertEqual(self.keys(self.wake()), ["file:" + unit])
+
+    def test_transient_and_runtime_units_are_scanned(self):
+        # `systemd-run --user --on-calendar ...` leaves its timer and
+        # service under $XDG_RUNTIME_DIR/systemd/transient.
+        t = self.write(os.path.join(self.runtime, "systemd", "transient", "run-r1.service"),
+                       f"ExecStart=/usr/bin/curl -d @x http://h/api/hooks/{INBOX}/tok\n")
+        u = self.write(os.path.join(self.runtime, "systemd", "user", "x.service"), f"# {THREAD}\n")
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), sorted(["file:" + t, "file:" + u]))
+        self.assertIn("as an inbox URL", next(i.text for i in rep.items if i.key == "file:" + t))
+
+    def test_system_crontabs_and_user_units_are_scanned(self):
+        etc = os.path.join(self.tmp.name, "etc")
+        crond = self.write(os.path.join(etc, "cron.d", "desk"), f"0 * * * * zops gh-watch --thread {THREAD}\n")
+        crontab = self.write(os.path.join(etc, "crontab"), "# nothing\n17 * * * * root run-parts x\n")
+        self.write(os.path.join(etc, "systemd", "user", "other.service"), f"# {OTHER_THREAD}\n")
+        self.co.SYSTEM_SENDER_ROOTS = (os.path.join(etc, "systemd", "user"), os.path.join(etc, "cron.d"), crontab)
+        self.assertEqual(self.keys(self.wake()), ["file:" + crond])
+        with open(crontab, "a") as f:
+            f.write(f"*/5 * * * * zops cmd-watch --thread {THREAD}\n")
+        self.assertEqual(self.keys(self.wake()), sorted(["file:" + crond, "file:" + crontab]))
+
+    def test_at_jobs_naming_the_thread_are_wakeups(self):
+        bindir = os.path.join(self.tmp.name, "bin")
+        self.write(os.path.join(bindir, "atq"), "#!/bin/sh\necho '7\tThu Dec 10 09:00:00 2026 a zops'\n"
+                   "echo '8\tThu Dec 10 10:00:00 2026 a zops'\n")
+        self.write(os.path.join(bindir, "at"), "#!/bin/sh\n[ \"$1\" = -c ] || exit 2\n"
+                   f"[ \"$2\" = 7 ] && echo 'curl http://h/api/hooks/{INBOX}/SecretAtToken123456'\n"
+                   "[ \"$2\" = 8 ] && echo 'echo unrelated'\nexit 0\n")
+        os.chmod(os.path.join(bindir, "atq"), 0o755)
+        os.chmod(os.path.join(bindir, "at"), 0o755)
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), ["at:7"])
+        self.assertNotIn("SecretAtToken", " ".join(i.text + i.action for i in rep.items))
 
     def test_helper_state_dir_is_info(self):
         d = os.path.join(self.tmp.name, ".local", "state", "t3-inbox", "gh-watch", THREAD)

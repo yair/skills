@@ -39,7 +39,7 @@ open items, each with a `->` next action. What it checks:
 | live | files written outside any repository, unless a repository owns an identical copy |
 | procs | shell jobs the session started that are still running |
 | FOREIGN | dirty files in the same repositories that this session did not write |
-| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox; T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs (PR watches) reporting to it; crontab lines, and files in the config directory (`$XDG_CONFIG_HOME`, `~/.config`) and in `~/.local/share/systemd/user` (`$XDG_DATA_HOME`), so systemd user units in either place, that name the thread or its inbox. Each one is a question for the user (step 4), never something to end on your own. Recent inbox senders are listed as INFO |
+| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox; T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs (PR watches) reporting to it; crontab lines, `at` jobs, and files that name the thread or its inbox in the config directory (`$XDG_CONFIG_HOME`, `~/.config`), every systemd per-user unit directory (config, `~/.local/share/systemd/user`, `$XDG_RUNTIME_DIR/systemd/{user,transient}` where `systemd-run --user` timers live; symlinked ones at their target), `/etc/systemd/user`, `/etc/cron.d` and `/etc/crontab`. Each one is a question for the user (step 4), never something to end on your own. Recent inbox senders are listed as INFO |
 | PARKED | never blocks: untracked files hidden only by the repository's local `.git/info/exclude`. It is listed every time on purpose, as a reminder |
 
 Authorship comes from the transcript: tool writes (Write/Edit/apply_patch),
@@ -170,8 +170,10 @@ The checker's WAKE items are the start. Then check what it can't see:
   (Claude Code: `CronList`).
 - **Inbox URLs this session handed out**: to a poller, another host,
   another account's crontab, another session. The digest shows them. The
-  checker reads only this account's crontab, its config directory and
-  its systemd user-unit directories.
+  checker reads only this account's crontab and `at` queue, its config and
+  systemd unit directories, and the system crontabs and user units in
+  `/etc`. It can't see other accounts, other hosts, or a script that
+  builds the thread id when it runs.
 - **INFO inbox senders** that look like automations and match nothing
   above, such as a poller that reads its thread id from somewhere else.
 

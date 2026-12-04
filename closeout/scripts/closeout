@@ -1550,25 +1550,59 @@ def _matched(line, needles):
     return None
 
 
+# System-wide places a sender for this account could be set up in: user
+# units every user gets, and the system crontabs. Read only if readable.
+SYSTEM_SENDER_ROOTS = ("/etc/systemd/user", "/etc/cron.d", "/etc/crontab")
+
+
 def wake_file_roots():
-    """Where a sender's configuration lives: the XDG config directory
-    (~/.config; systemd user units in it too) and systemd's other per-user
-    unit directory, $XDG_DATA_HOME/systemd/user (~/.local/share/...)."""
+    """Where a sender's configuration can live, each resolved, so a
+    symlinked directory (units kept in a dotfiles checkout, say) is
+    scanned at its target: the XDG config directory, every systemd
+    per-user unit directory (config, data, runtime, transient units from
+    `systemd-run --user`, user.control), and SYSTEM_SENDER_ROOTS.
+    A root inside one already listed is skipped."""
     config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
     data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    dot = os.path.join(HOME, ".config")
+    candidates = [config, dot]
+    for base in (config, dot):
+        candidates += [os.path.join(base, "systemd", "user"), os.path.join(base, "systemd", "user.control")]
+    candidates += [os.path.join(data, "systemd", "user"), os.path.join(runtime, "systemd", "user"),
+                   os.path.join(runtime, "systemd", "transient"), os.path.join(runtime, "systemd", "user.control"),
+                   *SYSTEM_SENDER_ROOTS]
     roots = []
-    for r in (config, os.path.join(HOME, ".config"), os.path.join(data, "systemd", "user")):
+    for r in candidates:
         r = os.path.realpath(r)
-        if os.path.isdir(r) and not any(r == x or r.startswith(x + os.sep) for x in roots):
+        if os.path.exists(r) and not any(r == x or r.startswith(x + os.sep) for x in roots):
             roots.append(r)
     return roots
 
 
+def at_jobs_naming(needles):
+    """The account's `at` queue: jobs whose script names the thread or an
+    inbox. [(key, where, what matched)]; never the script's text."""
+    if not have("atq"):
+        return []
+    rc, out, _ = run(["atq"], timeout=5)
+    hits = []
+    for line in (out.splitlines() if rc == 0 else []):
+        job = line.split()[0] if line.split() else ""
+        if not job.isdigit():
+            continue
+        rc, script, _ = run(["at", "-c", job], timeout=5)
+        what = _matched(script, needles) if rc == 0 else None
+        if what:
+            hits.append((f"at:{job}", f"at job {job}", what))
+    return hits
+
+
 def files_naming(needles, budget=WAKE_SCAN_BUDGET):
-    """Crontab lines and small files under the config and systemd user-unit
-    directories (wake_file_roots) that contain the thread id or an inbox id:
-    where a sender is configured. Returns [(key, where, what matched)];
-    never a line's text."""
+    """Crontab lines, `at` jobs, and small files under the config, systemd
+    unit and system crontab locations (wake_file_roots) that contain the
+    thread id or an inbox id: where a sender is configured. Returns
+    [(key, where, what matched)]; never a line's text."""
     hits, deadline = [], time.time() + budget
     rc, out, _ = run(["crontab", "-l"], timeout=5)
     if rc == 0:
@@ -1578,8 +1612,13 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
             what = _matched(line, needles)
             if what:
                 hits.append((f"crontab:{n}", f"crontab line {n}", what))
+    hits += at_jobs_naming(needles)
     for base in wake_file_roots():
-        for d, dirs, files in os.walk(base):
+        if os.path.isfile(base):
+            walk = [(os.path.dirname(base), [], [os.path.basename(base)])]
+        else:
+            walk = os.walk(base)
+        for d, dirs, files in walk:
             if d[len(base):].count(os.sep) >= 4:
                 dirs[:] = []
             dirs[:] = sorted(x for x in dirs if not x.startswith("."))
@@ -1700,7 +1739,7 @@ def _check_wakeups(rep, con, tid):
                 f"{where} names {what}, so a sender may post here (read it there; the line may hold a "
                 "credential, so it isn't shown)",
                 "ask: keep it (leave the thread unsettled, or snooze it) / move it (point it at another "
-                "thread) / stop it (remove the cron line or the file)")
+                "thread) / stop it (remove the cron line, the at job, the unit or the file)")
     state = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "t3-inbox")
     for d in sorted(glob.glob(os.path.join(state, "*", glob.escape(tid)))):
         rep.add("INFO", "wake", "state:" + d,
