@@ -156,8 +156,13 @@ follow that Engine opened by itself when this session ran `task new`,
 The checker's WAKE items are the start. Then check what it can't see:
 
 - **T3 scheduled tasks**, with T3's `list_scheduled_tasks` tool (pass
-  `environmentId` for a thread on another machine). Anything bound to this
-  thread that the checker didn't list is a wake-up too.
+  `environmentId` for a thread on another machine). Use the checker's
+  rule: a task bound to this thread is a wake-up when it can still run,
+  that is, it is enabled and either recurring, a `once` that hasn't run,
+  or a webhook other than the thread's own `Inbox`. A paused task can't
+  fire, so it is no question for the user. The thread's own inbox only
+  receives; its senders are the wake-ups (the follows, cron senders and
+  inbox senders here).
 - **PR watches and delegated work**: a `watch_pull_request` still in
   force (`unwatch_pull_request` ends it), or a `delegate_task` child still
   running (`task_status`). Its completion reports back here.
