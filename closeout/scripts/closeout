@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 
 HOME = os.path.expanduser("~")
@@ -1494,6 +1495,9 @@ def check_processes(sess, rep, harness_pid):
 WAKE_FILE_MAX = 64 * 1024
 WAKE_SCAN_BUDGET = 3.0
 WAKE_SENDER_DAYS = 14
+# t3-inbox's namespace: a thread's inbox is the webhook task
+# uuid5(namespace, thread id). t3-inbox promises it never changes.
+T3_INBOX_NAMESPACE = uuid.UUID("7b1def85-152e-512f-a5d6-68a161433cd5")
 DONE_STATES = {"completed", "complete", "succeeded", "failed", "cancelled", "canceled",
                "interrupted", "stopped", "ended", "error", "errored", "done"}
 
@@ -1552,7 +1556,14 @@ def _matched(line, needles):
 
 # System-wide places a sender for this account could be set up in: user
 # units every user gets, and the system crontabs. Read only if readable.
+# CLOSEOUT_SYSTEM_SENDER_ROOTS (colon-separated; empty for none) replaces
+# them, for tests.
 SYSTEM_SENDER_ROOTS = ("/etc/systemd/user", "/etc/cron.d", "/etc/crontab")
+
+
+def system_sender_roots():
+    env = os.environ.get("CLOSEOUT_SYSTEM_SENDER_ROOTS")
+    return tuple(x for x in env.split(":") if x) if env is not None else SYSTEM_SENDER_ROOTS
 
 
 def wake_file_roots():
@@ -1560,8 +1571,10 @@ def wake_file_roots():
     symlinked directory (units kept in a dotfiles checkout, say) is
     scanned at its target: the XDG config directory, every systemd
     per-user unit directory (config, data, runtime, transient units from
-    `systemd-run --user`, user.control), and SYSTEM_SENDER_ROOTS.
-    A root inside one already listed is skipped."""
+    `systemd-run --user`, user.control), and the system roots. Each
+    distinct root is walked, even one inside another: the broader walk
+    skips dot-directories and symlinked ones. files_naming reads each
+    file once."""
     config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
     data = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -1571,11 +1584,11 @@ def wake_file_roots():
         candidates += [os.path.join(base, "systemd", "user"), os.path.join(base, "systemd", "user.control")]
     candidates += [os.path.join(data, "systemd", "user"), os.path.join(runtime, "systemd", "user"),
                    os.path.join(runtime, "systemd", "transient"), os.path.join(runtime, "systemd", "user.control"),
-                   *SYSTEM_SENDER_ROOTS]
+                   *system_sender_roots()]
     roots = []
     for r in candidates:
         r = os.path.realpath(r)
-        if os.path.exists(r) and not any(r == x or r.startswith(x + os.sep) for x in roots):
+        if os.path.exists(r) and r not in roots:
             roots.append(r)
     return roots
 
@@ -1613,6 +1626,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
             if what:
                 hits.append((f"crontab:{n}", f"crontab line {n}", what))
     hits += at_jobs_naming(needles)
+    seen = set()
     for base in wake_file_roots():
         if os.path.isfile(base):
             walk = [(os.path.dirname(base), [], [os.path.basename(base)])]
@@ -1626,7 +1640,10 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 if time.time() > deadline:
                     hits.append(("scan", "", f"{short(base)} scan stopped after {budget:.0f}s"))
                     return hits
-                path = os.path.join(d, f)
+                path = os.path.realpath(os.path.join(d, f))
+                if path in seen:
+                    continue
+                seen.add(path)
                 try:
                     if not os.path.isfile(path) or os.path.getsize(path) > WAKE_FILE_MAX:
                         continue
@@ -1664,20 +1681,32 @@ def check_wakeups(sess, rep, th):
         con.close()
 
 
+def unchecked(rep, source, why, how):
+    """A source that couldn't be read: the gate fails closed, so it is a
+    question too (re-run, check by hand, or --ack unchecked:SOURCE)."""
+    rep.add("WAKE", "wake", "unchecked:" + source, f"{why}: wake-ups from {source} not checked",
+            f"re-run closeout, or check by hand ({how}) and --ack unchecked:{source}")
+
+
 def _check_wakeups(rep, con, tid):
     found = 0
     rows, err = _q(con, "select task_id, title, enabled, schedule_json, next_run_at, last_run_at "
                         "from scheduled_tasks where thread_id = ?", (tid,))
     if err:
-        rep.add("INFO", "wake", "schedules", f"T3 scheduled tasks unreadable ({err}); check list_scheduled_tasks")
-    inboxes = []
+        unchecked(rep, "schedules", f"T3 scheduled tasks unreadable ({err})", "list_scheduled_tasks")
+    # The thread's own t3-inbox, by its fixed id or its title: it only
+    # receives, and its senders are what count. Its id is known even when
+    # the task is gone, since the hook recreates it under the same id.
+    own = str(uuid.uuid5(T3_INBOX_NAMESPACE, tid))
+    inboxes = [own]
     for task, title, enabled, sched_json, next_run, last_run in rows:
         try:
             sched = json.loads(sched_json or "{}")
         except json.JSONDecodeError:
             sched = {}
-        if sched.get("type") == "webhook" and title == "Inbox":
-            inboxes.append(task)  # the thread's own t3-inbox: its senders are what count
+        if sched.get("type") == "webhook" and (task == own or title == "Inbox"):
+            if task not in inboxes:
+                inboxes.append(task)
             continue
         what = f"T3 scheduled task \"{clean_text(title)}\" ({describe_schedule(sched, next_run)})"
         if not pending_schedule(sched, enabled, next_run, last_run):
@@ -1690,10 +1719,9 @@ def _check_wakeups(rep, con, tid):
                 "(schedule_task with bindToCurrentThread: false runs it in a new thread, if its prompt "
                 f"stands alone) / stop it (delete_scheduled_task {task}, or enabled: false)")
 
-    follows = engine_json("task", "follows") if (inboxes and have("engine")) else {"follows": []}
+    follows = engine_json("task", "follows") if have("engine") else {"follows": []}
     if follows is None:
-        rep.add("INFO", "wake", "follows", "engine task follows failed: Engine follows not checked",
-                "engine task follows --mine")
+        unchecked(rep, "follows", "engine task follows failed", "engine task follows --mine")
     else:
         for f in (follows or {}).get("follows", []):
             if f.get("inbox") not in inboxes:
@@ -1710,8 +1738,10 @@ def _check_wakeups(rep, con, tid):
                     f"{task[:8]} --inbox <other inbox URL> --by ACTOR, then unfollow here) / stop it "
                     f"(engine task unfollow {task[:8]} --by {f.get('actor')} --inbox {f.get('inbox')})")
 
-    rows, _ = _q(con, "select subagent_id, child_thread_id, status, origin from "
-                      "orchestration_v2_projection_subagents where thread_id = ? and completed_at is null", (tid,))
+    rows, err = _q(con, "select subagent_id, child_thread_id, status, origin from "
+                        "orchestration_v2_projection_subagents where thread_id = ? and completed_at is null", (tid,))
+    if err and "no such table" not in err:  # an older T3 without the table has none
+        unchecked(rep, "delegates", f"T3 subagents unreadable ({err})", "task_status")
     for sid, child, status, origin in rows:
         if (status or "").lower() in DONE_STATES:
             continue
@@ -1719,9 +1749,11 @@ def _check_wakeups(rep, con, tid):
         rep.add("WAKE", "wake", "delegate:" + (child or sid),
                 f"delegated work {child or sid} ({origin or '?'}, {status or '?'}) reports back into this thread",
                 "ask: wait for it / cancel it (task_cancel) / let it report to a thread left unsettled")
-    rows, _ = _q(con, "select run_id, workflow, title, status from workflow_runs where ended_at is null "
-                      "and (instr(coalesce(input_json, ''), ?) or instr(coalesce(subject_json, ''), ?) "
-                      "or instr(coalesce(tags_json, ''), ?))", (tid, tid, tid))
+    rows, err = _q(con, "select run_id, workflow, title, status from workflow_runs where ended_at is null "
+                        "and (instr(coalesce(input_json, ''), ?) or instr(coalesce(subject_json, ''), ?) "
+                        "or instr(coalesce(tags_json, ''), ?))", (tid, tid, tid))
+    if err and "no such table" not in err:
+        unchecked(rep, "workflows", f"T3 workflow runs unreadable ({err})", "list_thread_pull_requests")
     for run_id, workflow, title, status in rows:
         found += 1
         rep.add("WAKE", "wake", "workflow:" + run_id,
@@ -1731,7 +1763,7 @@ def _check_wakeups(rep, con, tid):
 
     for key, where, what in files_naming(wake_needles(tid, inboxes)):
         if key == "scan":
-            rep.add("INFO", "wake", key, what)
+            unchecked(rep, "files", what, "grep the thread id in the remaining crontabs and unit directories")
             continue
         found += 1
         # Only where and what matched: the line itself may hold an inbox URL and its token.

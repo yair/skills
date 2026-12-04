@@ -55,6 +55,13 @@ class Wakeups(Base):
         self.runtime = os.path.join(self.tmp.name, "run")
         os.makedirs(self.runtime)
         os.environ["XDG_RUNTIME_DIR"] = self.runtime
+        # Nothing of the host's: no system roots, an empty `at` queue. The
+        # CLI tests' checker inherits all of this.
+        os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = ""
+        for name, body in (("atq", "#!/bin/sh\nexit 0\n"), ("at", "#!/bin/sh\nexit 1\n")):
+            with open(os.path.join(bindir, name), "w") as f:
+                f.write(body)
+            os.chmod(os.path.join(bindir, name), 0o755)
         d = os.path.join(self.tmp.name, ".t3", "userdata")
         os.makedirs(d)
         self.t3 = os.path.join(d, "statev2.sqlite")
@@ -73,7 +80,6 @@ class Wakeups(Base):
         con.commit()
         con.close()
         self.co = load()
-        self.co.SYSTEM_SENDER_ROOTS = ()
 
     def sql(self, stmt, *args):
         con = sqlite3.connect(self.t3)
@@ -177,7 +183,39 @@ class Wakeups(Base):
     def test_failed_follow_listing_is_said(self):
         self.set_db(tasks=[], mrs=[], follows_fail=True)
         rep = self.wake()
-        self.assertIn("follows", self.keys(rep, "INFO"))
+        self.assertEqual(self.keys(rep), ["unchecked:follows"])  # the gate fails closed
+        self.assertEqual(self.keys(self.wake(["unchecked:follows"])), [])
+
+    def test_follow_on_the_threads_fixed_inbox_id_counts_without_its_task(self):
+        # t3-inbox's id for this thread's inbox, uuid5(namespace, thread):
+        # the hook recreates the inbox under it on the next prompt.
+        import uuid
+        own = str(uuid.uuid5(uuid.UUID("7b1def85-152e-512f-a5d6-68a161433cd5"), THREAD))
+        self.sql("delete from scheduled_tasks where task_id = ?", INBOX)
+        self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-progress"}], mrs=[], follows=[
+            {"task": TASK_OPEN, "inbox": own, "actor": "claude", "events": ["landed"]}])
+        self.assertEqual(self.keys(self.wake()), ["follow:" + TASK_OPEN])
+
+    def test_renamed_inbox_is_still_the_inbox(self):
+        import uuid
+        own = str(uuid.uuid5(uuid.UUID("7b1def85-152e-512f-a5d6-68a161433cd5"), THREAD))
+        self.sql("insert into scheduled_tasks values (?,?,1,?,?,null,null)", own, "my inbox", WEBHOOK, THREAD)
+        self.assertEqual(self.keys(self.wake()), [])
+
+    def test_unreadable_sources_fail_closed(self):
+        self.sql("drop table scheduled_tasks")
+        self.assertIn("unchecked:schedules", self.keys(self.wake()))
+
+    def test_unfinished_file_scan_fails_closed(self):
+        self.write(os.path.join(self.tmp.name, ".config", "a"), "nothing\n")
+        self.assertEqual(self.co.files_naming({THREAD: "x"}, budget=-1)[-1][0], "scan")
+        self.co.files_naming = lambda needles: [("scan", "", "~/.config scan stopped after 3s")]
+        self.assertEqual(self.keys(self.wake()), ["unchecked:files"])
+
+    def test_missing_optional_tables_are_no_question(self):
+        self.sql("drop table workflow_runs")
+        self.sql("drop table orchestration_v2_projection_subagents")
+        self.assertEqual(self.keys(self.wake()), [])
 
     # --- delegated work and workflows
 
@@ -245,6 +283,20 @@ class Wakeups(Base):
         os.symlink(os.path.dirname(unit), os.path.join(self.tmp.name, ".config", "systemd", "user"))
         self.assertEqual(self.keys(self.wake()), ["file:" + unit])
 
+    def test_unit_directory_resolving_into_a_pruned_config_subtree_is_scanned(self):
+        # Review round 5 F1: the target sits in a dot-directory of
+        # ~/.config, which the config walk skips.
+        unit = self.write(os.path.join(self.tmp.name, ".config", ".dotfiles", "units", "poll.service"),
+                          f"ExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
+        os.makedirs(os.path.join(self.tmp.name, ".config", "systemd"))
+        os.symlink(os.path.dirname(unit), os.path.join(self.tmp.name, ".config", "systemd", "user"))
+        self.assertEqual(self.keys(self.wake()), ["file:" + unit])
+
+    def test_a_file_reached_twice_is_reported_once(self):
+        unit = self.write(os.path.join(self.tmp.name, ".config", "systemd", "user", "poll.service"),
+                          f"ExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
+        self.assertEqual(self.keys(self.wake()), ["file:" + unit])
+
     def test_transient_and_runtime_units_are_scanned(self):
         # `systemd-run --user --on-calendar ...` leaves its timer and
         # service under $XDG_RUNTIME_DIR/systemd/transient.
@@ -260,7 +312,8 @@ class Wakeups(Base):
         crond = self.write(os.path.join(etc, "cron.d", "desk"), f"0 * * * * zops gh-watch --thread {THREAD}\n")
         crontab = self.write(os.path.join(etc, "crontab"), "# nothing\n17 * * * * root run-parts x\n")
         self.write(os.path.join(etc, "systemd", "user", "other.service"), f"# {OTHER_THREAD}\n")
-        self.co.SYSTEM_SENDER_ROOTS = (os.path.join(etc, "systemd", "user"), os.path.join(etc, "cron.d"), crontab)
+        os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = ":".join(
+            (os.path.join(etc, "systemd", "user"), os.path.join(etc, "cron.d"), crontab))
         self.assertEqual(self.keys(self.wake()), ["file:" + crond])
         with open(crontab, "a") as f:
             f.write(f"*/5 * * * * zops cmd-watch --thread {THREAD}\n")
