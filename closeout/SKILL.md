@@ -188,7 +188,8 @@ For each one, offer:
   `task_cancel`.
 
 **What settling and snoozing do to a scheduled task** (tested on T3
-0.1.13, 2026-12-05, with a throwaway thread and a `once` task each):
+0.1.13 at 2026-12-04T23:38Z, with a throwaway thread and a `once` task
+each; the snooze ran to 2026-12-05T12:00Z):
 
 - **Settled thread:** the task still fires on time and the run happens.
   The run **un-settles** the thread: T3 clears `settledOverride` and sets

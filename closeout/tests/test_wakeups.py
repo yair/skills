@@ -232,15 +232,39 @@ class Wakeups(Base):
         self.assertEqual(self.keys(self.wake(["schedule:s1"])), [])
         self.assertEqual(self.keys(self.wake(["schedule:*"])), [])
 
-    def test_wakeup_alone_needs_you_with_exit_2(self):
-        self.sql("insert into scheduled_tasks values ('s1','reminder',1,?,?,'2026-12-11T09:00:00Z',null)",
-                 json.dumps({"type": "once"}), THREAD)
+    def transcript(self):
         tr = os.path.join(self.tmp.name, ".claude", "projects", "p", SESSION + ".jsonl")
-        os.makedirs(os.path.dirname(tr))
+        os.makedirs(os.path.dirname(tr), exist_ok=True)
         with open(tr, "w") as f:
             f.write(json.dumps({"type": "user", "sessionId": SESSION, "cwd": self.tmp.name,
                                 "timestamp": "2026-12-05T00:00:00Z",
                                 "message": {"role": "user", "content": "hi"}}) + "\n")
+
+    def test_inbox_url_in_a_sender_never_reaches_the_report(self):
+        # Review F1 on change 6abbabad: a matching line was echoed, and with
+        # it the token of a literal inbox URL.
+        token = "SyntheticInboxToken0123456789abcdefXYZ"
+        url = f"http://127.0.0.1:3774/api/hooks/{INBOX}/{token}"
+        with open(self.cron, "w") as f:
+            f.write(f"*/5 * * * * curl -s -X POST {url} -d @/tmp/x\n")
+        cfg = os.path.join(self.tmp.name, ".config", "poller")
+        os.makedirs(cfg)
+        with open(os.path.join(cfg, "env"), "w") as f:
+            f.write(f"INBOX_URL={url}\n")
+        self.transcript()
+        for extra in ([], ["--json"]):
+            out = subprocess.run([sys.executable, SCRIPT, "check", "--session", SESSION, *extra],
+                                 capture_output=True, text=True, cwd=self.tmp.name, timeout=60)
+            self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+            self.assertNotIn(token[:12], out.stdout + out.stderr)
+            self.assertIn("as an inbox URL", out.stdout)
+            self.assertIn("crontab line 1", out.stdout)
+            self.assertIn("poller/env:1", out.stdout)
+
+    def test_wakeup_alone_needs_you_with_exit_2(self):
+        self.sql("insert into scheduled_tasks values ('s1','reminder',1,?,?,'2026-12-11T09:00:00Z',null)",
+                 json.dumps({"type": "once"}), THREAD)
+        self.transcript()
         out = subprocess.run([sys.executable, SCRIPT, "check", "--session", SESSION], capture_output=True, text=True,
                              cwd=self.tmp.name, timeout=60)
         self.assertEqual(out.returncode, 2, out.stdout + out.stderr)

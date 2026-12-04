@@ -1532,22 +1532,38 @@ def pending_schedule(sched, enabled, next_run, last_run):
 
 
 def wake_needles(thread, inboxes):
-    return [n for n in [thread, *inboxes] if n]
+    """{text to look for: what a match means}. Only the label is ever
+    reported: a line that names an inbox may hold its URL, and the URL
+    carries the inbox's token."""
+    out = {thread: "this thread's id"} if thread else {}
+    for i in inboxes:
+        out[i] = f"this thread's inbox id ({i[:8]})"
+    return out
+
+
+def _matched(line, needles):
+    """The label of what LINE names (str or bytes), or None. Never the line."""
+    for needle, label in needles.items():
+        n = needle.encode() if isinstance(line, bytes) else needle
+        if n in line:
+            hook = b"/api/hooks/" + n if isinstance(line, bytes) else "/api/hooks/" + n
+            return label + (", as an inbox URL" if hook in line else "")
+    return None
 
 
 def files_naming(needles, budget=WAKE_SCAN_BUDGET):
     """Crontab lines and small files under ~/.config (systemd user units
     included) that contain the thread id or an inbox id: where a sender is
-    configured. Returns [(key, where, line)]."""
+    configured. Returns [(key, where, what matched)]; never a line's text."""
     hits, deadline = [], time.time() + budget
     rc, out, _ = run(["crontab", "-l"], timeout=5)
     if rc == 0:
         for n, line in enumerate(out.splitlines(), 1):
             if line.lstrip().startswith("#"):
                 continue
-            if any(x in line for x in needles):
-                hits.append((f"crontab:{n}", f"crontab line {n}", line.strip()))
-    raw = [x.encode() for x in needles]
+            what = _matched(line, needles)
+            if what:
+                hits.append((f"crontab:{n}", f"crontab line {n}", what))
     for root in WAKE_FILE_ROOTS:
         base = os.path.join(HOME, root)
         for d, dirs, files in os.walk(base):
@@ -1567,9 +1583,9 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 except OSError:
                     continue
                 for n, line in enumerate(data.splitlines(), 1):
-                    if any(x in line for x in raw):
-                        hits.append((f"file:{path}", f"{short(path)}:{n}",
-                                     line.decode(errors="replace").strip()[:160]))
+                    what = _matched(line, needles)
+                    if what:
+                        hits.append((f"file:{path}", f"{short(path)}:{n}", what))
                         break
     return hits
 
@@ -1661,13 +1677,15 @@ def _check_wakeups(rep, con, tid):
                 "(a PR watch or a workflow): it can post here",
                 "ask: keep it (leave the thread unsettled) / stop it (unwatch_pull_request, or t3_workflow_stop)")
 
-    for key, where, line in files_naming(wake_needles(tid, inboxes)):
+    for key, where, what in files_naming(wake_needles(tid, inboxes)):
         if key == "scan":
-            rep.add("INFO", "wake", key, line)
+            rep.add("INFO", "wake", key, what)
             continue
         found += 1
+        # Only where and what matched: the line itself may hold an inbox URL and its token.
         rep.add("WAKE", "wake", key,
-                f"{where} names this thread or its inbox, so a sender may post here: {clean_text(line, 120)}",
+                f"{where} names {what}, so a sender may post here (read it there; the line may hold a "
+                "credential, so it isn't shown)",
                 "ask: keep it (leave the thread unsettled, or snooze it) / move it (point it at another "
                 "thread) / stop it (remove the cron line or the file)")
     state = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "t3-inbox")
