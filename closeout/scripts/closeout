@@ -1694,9 +1694,9 @@ def _check_wakeups(rep, con, tid):
                         "from scheduled_tasks where thread_id = ?", (tid,))
     if err:
         unchecked(rep, "schedules", f"T3 scheduled tasks unreadable ({err})", "list_scheduled_tasks")
-    # The thread's own t3-inbox, by its fixed id or its title: it only
-    # receives, and its senders are what count. Its id is known even when
-    # the task is gone, since the hook recreates it under the same id.
+    # The thread's own t3-inbox, by its fixed id alone (any webhook may be
+    # titled "Inbox"): it only receives, and its senders are what count.
+    # Its id holds even while the task is gone; the hook recreates it.
     own = str(uuid.uuid5(T3_INBOX_NAMESPACE, tid))
     inboxes = [own]
     for task, title, enabled, sched_json, next_run, last_run in rows:
@@ -1704,9 +1704,7 @@ def _check_wakeups(rep, con, tid):
             sched = json.loads(sched_json or "{}")
         except json.JSONDecodeError:
             sched = {}
-        if sched.get("type") == "webhook" and (task == own or title == "Inbox"):
-            if task not in inboxes:
-                inboxes.append(task)
+        if task == own and sched.get("type") == "webhook":
             continue
         what = f"T3 scheduled task \"{clean_text(title)}\" ({describe_schedule(sched, next_run)})"
         if not pending_schedule(sched, enabled, next_run, last_run):

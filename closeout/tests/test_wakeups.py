@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import unittest
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_false_positives import SCRIPT, Base, TASK_OPEN, load  # noqa: E402
@@ -16,8 +17,10 @@ from test_false_positives import SCRIPT, Base, TASK_OPEN, load  # noqa: E402
 THREAD = "mcp:aaaaaaaa-1111-4222-8333-444444444444"
 OTHER_THREAD = "mcp:bbbbbbbb-1111-4222-8333-444444444444"
 SESSION = "c0ffee00-1111-4222-8333-444444444444"
-INBOX = "dddddddd-1111-5222-8333-444444444444"
-OTHER_INBOX = "eeeeeeee-1111-5222-8333-444444444444"
+# t3-inbox's ids for the two threads' inboxes: uuid5(its namespace, thread).
+T3_INBOX_NAMESPACE = uuid.UUID("7b1def85-152e-512f-a5d6-68a161433cd5")
+INBOX = str(uuid.uuid5(T3_INBOX_NAMESPACE, THREAD))
+OTHER_INBOX = str(uuid.uuid5(T3_INBOX_NAMESPACE, OTHER_THREAD))
 WEBHOOK = json.dumps({"type": "webhook", "filters": []})
 
 SCHEMA = """
@@ -187,20 +190,20 @@ class Wakeups(Base):
         self.assertEqual(self.keys(self.wake(["unchecked:follows"])), [])
 
     def test_follow_on_the_threads_fixed_inbox_id_counts_without_its_task(self):
-        # t3-inbox's id for this thread's inbox, uuid5(namespace, thread):
-        # the hook recreates the inbox under it on the next prompt.
-        import uuid
-        own = str(uuid.uuid5(uuid.UUID("7b1def85-152e-512f-a5d6-68a161433cd5"), THREAD))
+        # The hook recreates the inbox under the same id on the next prompt.
         self.sql("delete from scheduled_tasks where task_id = ?", INBOX)
         self.set_db(tasks=[{"id": TASK_OPEN, "title": "open work", "status": "in-progress"}], mrs=[], follows=[
-            {"task": TASK_OPEN, "inbox": own, "actor": "claude", "events": ["landed"]}])
+            {"task": TASK_OPEN, "inbox": INBOX, "actor": "claude", "events": ["landed"]}])
         self.assertEqual(self.keys(self.wake()), ["follow:" + TASK_OPEN])
 
     def test_renamed_inbox_is_still_the_inbox(self):
-        import uuid
-        own = str(uuid.uuid5(uuid.UUID("7b1def85-152e-512f-a5d6-68a161433cd5"), THREAD))
-        self.sql("insert into scheduled_tasks values (?,?,1,?,?,null,null)", own, "my inbox", WEBHOOK, THREAD)
+        self.sql("update scheduled_tasks set title = 'my inbox' where task_id = ?", INBOX)
         self.assertEqual(self.keys(self.wake()), [])
+
+    def test_another_webhook_titled_inbox_is_a_wakeup(self):
+        # Review round 6 F1: only the fixed id makes a webhook the inbox.
+        self.sql("insert into scheduled_tasks values ('impostor','Inbox',1,?,?,null,null)", WEBHOOK, THREAD)
+        self.assertEqual(self.keys(self.wake()), ["schedule:impostor"])
 
     def test_unreadable_sources_fail_closed(self):
         self.sql("drop table scheduled_tasks")
