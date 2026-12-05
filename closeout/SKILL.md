@@ -148,7 +148,8 @@ For each FOREIGN item, offer these options:
 Settling a T3 thread doesn't stop what posts into it, and each post makes
 it active again. The user then has to come back and ask it to unfollow.
 So before the debrief, list every automation that can post into this
-session's thread and ask the user about each one. **Never end, move or
+session's thread and ask the user about each one (the one exception: a
+file match you have shown to be inactive, below). **Never end, move or
 pause one on your own**, not even one this session made, and not even a
 follow that Engine opened by itself when this session ran `task new`,
 `claim`, `grab` or `submit`.
@@ -179,10 +180,15 @@ The checker's WAKE items are the start. Then check what it can't see:
 - **INFO inbox senders** that look like automations and match nothing
   above, such as a poller that reads its thread id from somewhere else.
 
-A file item says only that a file names the thread; commented-out lines
+A file item says only that a file names the thread. Commented-out lines
 are skipped, but whether a unit is enabled or a script is still called
 is for you to look up (`systemctl --user list-timers`, the crontab line
-that runs it) before you ask. Say what you found in the question.
+that runs it). If nothing active uses it (no enabled unit or timer, no
+crontab or `at` job that runs it, plain documentation), it can't post:
+ack it yourself and give that evidence under **Wake-ups kept** in the
+debrief, marked "inactive". Ending or editing it is still the user's
+call. Ask the user about every sender that is active, or that you
+couldn't settle either way, and say what you found in the question.
 
 For each one, offer:
 
@@ -276,7 +282,8 @@ The body is plain prose under these headings, each short:
   plus the PARKED files still present.
 - **Wake-ups kept**: each automation that can still post into the
   thread, when it fires, what the user chose (left unsettled, or snoozed
-  until when), and what was moved or stopped instead.
+  until when), and what was moved or stopped instead; plus each file
+  match you acked as inactive, with the evidence.
 - **Session**: harness, full session id (never shortened), T3 thread title, transcript path.
 
 Show the user the same debrief, then end with one line: *Debrief filed
