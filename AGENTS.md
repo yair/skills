@@ -37,7 +37,10 @@ branches, in separate worktrees.
    dossier holds:
    - `README.md`: the sources (branch, commits, parent), what changed and why,
      how to run the checks, and what wasn't tested;
-   - `manifest.json`: full SHAs, and sha256 digests of the snapshot files;
+   - `manifest.json`: `"repository": "yair/skills"`, `"head"`: the full SHA
+     of the branch head you will push, the parent and commit SHAs, and sha256
+     digests of the snapshot files. The pre-push hook reads `repository` and
+     `head`;
    - `skills.patch`: `git format-patch --stdout origin/main..<branch>`;
    - `snapshot/`: the resulting files, so the reviewer can read and run them;
    - `verify.py`: hermetic checks, with a temporary `HOME`, no network and no
@@ -46,20 +49,35 @@ branches, in separate worktrees.
    `docs/reviews/` in `yair/zhizi` has worked examples. If the engine's
    whitespace check trips on patch context, add `*.patch -whitespace` to
    `docs/reviews/.gitattributes`.
-5. **After it lands, hand it to Yair** with the branch name and this command:
+5. **After it lands, push it** from your worktree, naming the Engine change:
 
-       git -C ~/w/skills push origin <branch>:main
+       LANDED_CHANGE=<change id> git push origin <branch>:main
 
-   Every clone on every home fast-forwards to it within 30 minutes. A new
-   skill still has to be linked by hand on each home that should have it. Then
-   remove your worktree and branch.
+   This needs a read-write deploy key for this repository on your home (the
+   `repo-keys` skill; Yair attaches it). Without one, hand Yair the branch
+   name and the same command instead. Every clone on every home fast-forwards
+   to it within 30 minutes. A new skill still has to be linked by hand on each
+   home that should have it. Then remove your worktree and branch.
 
-**Never push,** by any route: git, `gh`, the GitHub API or HTTPS. Only Yair
-pushes.
+**Push nothing else,** by any route: git, `gh`, the GitHub API or HTTPS. An
+agent pushes only `main`, only to the head its landed change reviewed, and
+only fast-forward. Yair may push anything.
 
 ## Speed bumps
 
-`.githooks/` refuses commits on `main` and all pushes from Claude and Codex
-sessions. `chezmoi-autoupdate` points `core.hooksPath` at it in every clone
+`.githooks/` refuses commits on `main`. For a push from a Claude or Codex
+session, `pre-push` requires `LANDED_CHANGE` and checks, against Engine and
+the local checkout of the change's repository, that:
+
+- the change is `landed`;
+- `docs/reviews/*-<task id, 8 chars>/manifest.json` on that repository's
+  base branch names this repository and, as its `head`, the commit pushed;
+- the push goes to `main` as a fast-forward, and deletes nothing.
+
+So the dossier must be in a repository whose checkout is on the home you
+push from. Pushes from outside an agent session pass untouched. Its tests:
+`python3 -B -m unittest discover -s .githooks/tests`.
+
+`chezmoi-autoupdate` points `core.hooksPath` at `.githooks/` in every clone
 it syncs. It's a reminder, not security: `--no-verify` gets past it, and you
 must not use it here.
