@@ -179,6 +179,11 @@ The checker's WAKE items are the start. Then check what it can't see:
 - **INFO inbox senders** that look like automations and match nothing
   above, such as a poller that reads its thread id from somewhere else.
 
+A file item says only that a file names the thread; commented-out lines
+are skipped, but whether a unit is enabled or a script is still called
+is for you to look up (`systemctl --user list-timers`, the crontab line
+that runs it) before you ask. Say what you found in the question.
+
 For each one, offer:
 
 - **keep it**: snooze the thread instead of settling it, until the time

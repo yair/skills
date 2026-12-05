@@ -291,9 +291,9 @@ class Wakeups(Base):
         data = os.path.join(self.tmp.name, "xdgdata", "systemd", "user")
         os.makedirs(data)
         with open(os.path.join(data, "other.timer"), "w") as f:
-            f.write(f"# {INBOX}\n")
+            f.write(f"[Service]\nExecStart=/usr/bin/true {INBOX}\n")
         os.environ["XDG_DATA_HOME"] = os.path.join(self.tmp.name, "xdgdata")
-        self.assertIn(self.fkey(os.path.realpath(os.path.join(data, "other.timer")), 1), self.keys(self.wake()))
+        self.assertIn(self.fkey(os.path.realpath(os.path.join(data, "other.timer")), 2), self.keys(self.wake()))
 
     def fkey(self, path, n):
         """The checker's key for line N of a scanned file."""
@@ -348,7 +348,8 @@ class Wakeups(Base):
         # service under $XDG_RUNTIME_DIR/systemd/transient.
         t = self.write(os.path.join(self.runtime, "systemd", "transient", "run-r1.service"),
                        f"ExecStart=/usr/bin/curl -d @x http://h/api/hooks/{INBOX}/tok\n")
-        u = self.write(os.path.join(self.runtime, "systemd", "user", "x.service"), f"# {THREAD}\n")
+        u = self.write(os.path.join(self.runtime, "systemd", "user", "x.service"),
+                       f"ExecStart=/usr/bin/true {THREAD}\n")
         rep = self.wake()
         self.assertEqual(self.keys(rep), sorted([self.fkey(t, 1), self.fkey(u, 1)]))
         self.assertIn("as an inbox URL", next(i.text for i in rep.items if i.key == self.fkey(t, 1)))
@@ -357,7 +358,7 @@ class Wakeups(Base):
         etc = os.path.join(self.tmp.name, "etc")
         crond = self.write(os.path.join(etc, "cron.d", "desk"), f"0 * * * * zops gh-watch --thread {THREAD}\n")
         crontab = self.write(os.path.join(etc, "crontab"), "# nothing\n17 * * * * root run-parts x\n")
-        self.write(os.path.join(etc, "systemd", "user", "other.service"), f"# {OTHER_THREAD}\n")
+        self.write(os.path.join(etc, "systemd", "user", "other.service"), f"ExecStart=/usr/bin/true {OTHER_THREAD}\n")
         os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = ":".join(
             (os.path.join(etc, "systemd", "user"), os.path.join(etc, "cron.d"), crontab))
         self.assertEqual(self.keys(self.wake()), [self.fkey(crond, 1)])
@@ -421,6 +422,19 @@ class Wakeups(Base):
         self.write(os.path.join(self.tmp.name, "bin", "atq"), "#!/bin/sh\necho 'atd down' >&2\nexit 1\n")
         self.assertEqual(self.keys(self.wake()), ["unchecked:at", "unchecked:crontab"])
         self.assertEqual(self.keys(self.wake(["unchecked:crontab"])), ["unchecked:at"])
+
+    def test_commented_out_jobs_are_no_question(self):
+        # Review round 13 F1: a commented-out entry doesn't run, in a system
+        # crontab as in the user's; `;` is a comment in a unit file too.
+        etc = os.path.join(self.tmp.name, "etc")
+        crond = self.write(os.path.join(etc, "cron.d", "desk"),
+                           f"# 0 * * * * zops gh-watch --thread {THREAD}\n"
+                           f"  #30 * * * * zops gh-watch --thread {THREAD}\n"
+                           f"15 * * * * zops cmd-watch --thread {THREAD} --name v\n")
+        unit = self.write(os.path.join(etc, "user", "a.service"),
+                          f"; ExecStart=/usr/bin/gh-watch --thread {THREAD}\n# {INBOX}\n")
+        os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = os.path.join(etc, "cron.d") + ":" + os.path.dirname(unit)
+        self.assertEqual(self.keys(self.wake()), [self.fkey(crond, 3)])
 
     def test_at_jobs_naming_the_thread_are_wakeups(self):
         bindir = os.path.join(self.tmp.name, "bin")

@@ -1604,6 +1604,10 @@ def wake_file_roots():
     return roots
 
 
+# systemd also takes `;` as a comment in unit files.
+SYSTEMD_UNIT_SUFFIXES = (".service", ".timer", ".socket", ".path", ".target", ".mount", ".conf")
+
+
 def numbered(prefix, n, width=10):
     """A key with a number in it, zero-padded so that no key is a prefix of
     another: an --ack matches by prefix, and at:1 would ack at:12."""
@@ -1716,7 +1720,10 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 # Every matching line: a file such as /etc/cron.d/x can hold
                 # several jobs, and each one is its own question.
                 lines = data.splitlines()
+                comments = (b"#", b";") if path.endswith(SYSTEMD_UNIT_SUFFIXES) else (b"#",)
                 for n, (line, key) in enumerate(zip(lines, job_keys(f"file:{path}", lines)), 1):
+                    if line.lstrip().startswith(comments):  # a commented-out job doesn't run
+                        continue
                     what = _matched(line, needles)
                     if what:
                         hits.append((key, f"{short(path)}:{n}", what))
