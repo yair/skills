@@ -381,8 +381,8 @@ class Wakeups(Base):
         keep = f"0 1 * * * cmd-watch --thread {THREAD} --name v"
         with open(self.cron, "w") as f:
             f.write(f"{stop}\nMAILTO=x\n{keep}\n")
-        # Its environment (MAILTO=x above it), the line, first occurrence.
-        kept = "crontab:" + hashlib.sha256(b"MAILTO=x\n" + keep.encode() + b"\n1").hexdigest()[:12]
+        # Its environment (MAILTO=x above it) and the line.
+        kept = "crontab:" + hashlib.sha256(b"MAILTO=x\n" + keep.encode()).hexdigest()[:12]
         self.assertEqual(self.keys(self.wake()), sorted([self.ckey(1), kept]))
         self.assertEqual(self.keys(self.wake([kept])), [self.ckey(1)])
         with open(self.cron, "w") as f:  # the user stopped the first job
@@ -390,15 +390,30 @@ class Wakeups(Base):
         self.assertEqual(self.keys(self.wake([kept])), [])
         self.assertNotIn(THREAD, kept)
 
-    def test_identical_jobs_are_separate_decisions(self):
-        # Review round 10 F1: the same line under two environments, and the
-        # same line twice, are distinct jobs.
+    def test_the_same_line_under_two_environments_is_two_jobs(self):
+        # Review round 10 F1: an assignment above a job changes what it does.
         job = f"*/5 * * * * gh-watch --thread {THREAD}"
         with open(self.cron, "w") as f:
             f.write(f"MODE=a\n{job}\nMODE=b\n{job}\n{job}\n")
-        keys = self.keys(self.wake())
-        self.assertEqual(keys, sorted([self.ckey(2), self.ckey(4), self.ckey(5)]))
-        self.assertEqual(len(set(keys)), 3)
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), sorted([self.ckey(2), self.ckey(4)]))
+        # Lines 4 and 5 are byte-identical copies under MODE=b: one job, one
+        # decision, and the item says there are two.
+        self.assertEqual(self.ckey(4), self.ckey(5))
+        self.assertIn("2 identical copies", next(i.text for i in rep.items if i.key == self.ckey(4)))
+
+    def test_keeping_one_of_two_identical_copies_keeps_its_ack(self):
+        # Review round 11 F1: copies share a key, so whichever one survives,
+        # the user's ack still holds it on the rerun.
+        job = f"*/5 * * * * gh-watch --thread {THREAD}"
+        with open(self.cron, "w") as f:
+            f.write(f"{job}\n{job}\n")
+        kept = self.ckey(2)
+        self.assertEqual(self.keys(self.wake([kept])), [])
+        with open(self.cron, "w") as f:  # the user stopped the first copy
+            f.write(f"{job}\n")
+        self.assertEqual(self.keys(self.wake([kept])), [])
+        self.assertEqual(self.keys(self.wake()), [kept])
 
     def test_two_failing_sources_are_two_questions(self):
         # Review round 10 F2: acking one source error must not clear another.
