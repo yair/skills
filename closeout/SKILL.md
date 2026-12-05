@@ -229,10 +229,11 @@ keeps, by the key `--json` shows (`follow:ID`, `schedule:ID`,
 id prefix such as `follow:317c5f90` or a glob such as `follow:*` works),
 and put it in the debrief. A file with several matching lines, such as two
 jobs in one `/etc/cron.d` file, gives one item per line. HASH is 12 hex
-digits of the line's sha256, so the key stays with the job when other
-lines move (stopping one job doesn't shift another's ack) and holds none
-of its text. `at` job ids are zero-padded so no key is a prefix of
-another.
+digits of a sha256 over the line, the `NAME=value` assignments above it
+(a crontab's environment) and which occurrence of the two it is. So the
+key stays with the job when other jobs are removed, two identical jobs
+are two keys, and no key holds any of the line's text. `at` job ids are
+zero-padded so no key is a prefix of another.
 
 Repeat any PARKED lines at the end of the report, in one line each. They
 are not questions, only reminders.

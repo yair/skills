@@ -298,11 +298,11 @@ class Wakeups(Base):
     def fkey(self, path, n):
         """The checker's key for line N of a scanned file."""
         with open(path, "rb") as f:
-            return self.co.line_key("file:" + path, f.read().splitlines()[n - 1])
+            return self.co.job_keys("file:" + path, f.read().splitlines())[n - 1]
 
     def ckey(self, n):
         with open(self.cron, "rb") as f:
-            return self.co.line_key("crontab", f.read().splitlines()[n - 1])
+            return self.co.job_keys("crontab", f.read().splitlines())[n - 1]
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -372,7 +372,7 @@ class Wakeups(Base):
                            f"0 * * * * zops gh-watch --thread {THREAD}\nMAILTO=x\n"
                            f"30 * * * * zops cmd-watch --thread {THREAD} --name v\n")
         os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = os.path.join(etc, "cron.d")
-        self.assertEqual(self.keys(self.wake()), [self.fkey(crond, 1), self.fkey(crond, 3)])
+        self.assertEqual(self.keys(self.wake()), sorted([self.fkey(crond, 1), self.fkey(crond, 3)]))
         self.assertEqual(self.keys(self.wake([self.fkey(crond, 1)])), [self.fkey(crond, 3)])
 
     def test_a_kept_job_stays_acked_when_another_is_removed(self):
@@ -381,13 +381,31 @@ class Wakeups(Base):
         keep = f"0 1 * * * cmd-watch --thread {THREAD} --name v"
         with open(self.cron, "w") as f:
             f.write(f"{stop}\nMAILTO=x\n{keep}\n")
-        kept = "crontab:" + hashlib.sha256(keep.encode()).hexdigest()[:12]
+        # Its environment (MAILTO=x above it), the line, first occurrence.
+        kept = "crontab:" + hashlib.sha256(b"MAILTO=x\n" + keep.encode() + b"\n1").hexdigest()[:12]
         self.assertEqual(self.keys(self.wake()), sorted([self.ckey(1), kept]))
         self.assertEqual(self.keys(self.wake([kept])), [self.ckey(1)])
         with open(self.cron, "w") as f:  # the user stopped the first job
             f.write(f"MAILTO=x\n{keep}\n")
         self.assertEqual(self.keys(self.wake([kept])), [])
         self.assertNotIn(THREAD, kept)
+
+    def test_identical_jobs_are_separate_decisions(self):
+        # Review round 10 F1: the same line under two environments, and the
+        # same line twice, are distinct jobs.
+        job = f"*/5 * * * * gh-watch --thread {THREAD}"
+        with open(self.cron, "w") as f:
+            f.write(f"MODE=a\n{job}\nMODE=b\n{job}\n{job}\n")
+        keys = self.keys(self.wake())
+        self.assertEqual(keys, sorted([self.ckey(2), self.ckey(4), self.ckey(5)]))
+        self.assertEqual(len(set(keys)), 3)
+
+    def test_two_failing_sources_are_two_questions(self):
+        # Review round 10 F2: acking one source error must not clear another.
+        self.write(os.path.join(self.tmp.name, "bin", "crontab"), "#!/bin/sh\necho 'cannot open' >&2\nexit 1\n")
+        self.write(os.path.join(self.tmp.name, "bin", "atq"), "#!/bin/sh\necho 'atd down' >&2\nexit 1\n")
+        self.assertEqual(self.keys(self.wake()), ["unchecked:at", "unchecked:crontab"])
+        self.assertEqual(self.keys(self.wake(["unchecked:crontab"])), ["unchecked:at"])
 
     def test_at_jobs_naming_the_thread_are_wakeups(self):
         bindir = os.path.join(self.tmp.name, "bin")
