@@ -224,9 +224,12 @@ List them in the same NEEDS YOU report, for example:
 ```
 
 Act on each answer, then run the checker again. Ack each wake-up the user
-keeps, by the key `--json` shows (`follow:ID`, `schedule:ID`, `crontab:N`,
-`file:PATH`; an id prefix such as `follow:317c5f90` or a glob such as
-`follow:*` works), and put it in the debrief.
+keeps, by the key `--json` shows (`follow:ID`, `schedule:ID`,
+`crontab:000012`, `file:PATH:000003`, `at:0000000007`, `unchecked:SOURCE`;
+line numbers and job ids are zero-padded so that one key is never a prefix
+of another; an id prefix such as `follow:317c5f90` or a glob such as
+`follow:*` works), and put it in the debrief. A file with several matching
+lines, such as two jobs in one `/etc/cron.d` file, gives one item per line.
 
 Repeat any PARKED lines at the end of the report, in one line each. They
 are not questions, only reminders.

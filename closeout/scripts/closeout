@@ -1603,6 +1603,12 @@ def wake_file_roots():
     return roots
 
 
+def numbered(prefix, n, width=6):
+    """A key with a number in it, zero-padded so that no key is a prefix of
+    another: an --ack matches by prefix, and crontab:1 would ack crontab:12."""
+    return f"{prefix}:{int(n):0{width}d}"
+
+
 def at_jobs_naming(needles):
     """The account's `at` queue: jobs whose script names the thread or an
     inbox. [(key, where, what matched)]; never the script's text."""
@@ -1622,7 +1628,7 @@ def at_jobs_naming(needles):
             continue
         what = _matched(script, needles)
         if what:
-            hits.append((f"at:{job}", f"at job {job}", what))
+            hits.append((numbered("at", job, 10), f"at job {job}", what))
     return hits
 
 
@@ -1641,7 +1647,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 continue
             what = _matched(line, needles)
             if what:
-                hits.append((f"crontab:{n}", f"crontab line {n}", what))
+                hits.append((numbered("crontab", n), f"crontab line {n}", what))
     hits += at_jobs_naming(needles)
     seen, unreadable = set(), 0
     for base in wake_file_roots():
@@ -1669,11 +1675,12 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 except OSError:
                     unreadable += 1
                     continue
+                # Every matching line: a file such as /etc/cron.d/x can hold
+                # several jobs, and each one is its own question.
                 for n, line in enumerate(data.splitlines(), 1):
                     what = _matched(line, needles)
                     if what:
-                        hits.append((f"file:{path}", f"{short(path)}:{n}", what))
-                        break
+                        hits.append((numbered(f"file:{path}", n), f"{short(path)}:{n}", what))
     if unreadable:
         hits.append(("unreadable", "", f"{unreadable} file(s) in the scanned directories could not be read "
                      "(permissions): a sender there would not be seen"))
