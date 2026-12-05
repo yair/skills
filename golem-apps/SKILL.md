@@ -142,6 +142,17 @@ Engine task for genius `golem-admin` if you're a genius. Give:
 | maintainers | `david`, `zeresh` | each needs a key (section 3) |
 | database? | yes | its own PostgreSQL database (section 6) |
 | digest | from `ghcr-check` | proves the image exists |
+| title | `SmokeLog` | up to 60 characters; shown on golem's and enya's landing pages |
+| description | `Assaf's smoking journal` | one plain line for the family, up to 200 characters |
+| principal | `david` | who the app belongs to: your assistant name, a genius or a person |
+| audience | `assaf` | the people it is for; may be empty |
+| listed | yes | no for tests and QA apps, which then stay off the landing pages |
+| repo | `https://github.com/david/smokelog` | the source repository |
+
+The last six rows are public: golem publishes them at
+`https://golem.albanialink.com/apps.json` (tailnet only) with your app's URL,
+health URL, maintainers and current release, and nothing else. Change them
+the same way you asked for the app.
 
 golem's admin registers the app and requests its name from bakkies. The
 address works once bakkies has published the name and reissued golem's
