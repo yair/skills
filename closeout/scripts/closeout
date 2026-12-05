@@ -15,6 +15,7 @@ environment error. It never changes anything; the skill's procedure does.
 import argparse
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -1603,10 +1604,20 @@ def wake_file_roots():
     return roots
 
 
-def numbered(prefix, n, width=6):
+def numbered(prefix, n, width=10):
     """A key with a number in it, zero-padded so that no key is a prefix of
-    another: an --ack matches by prefix, and crontab:1 would ack crontab:12."""
+    another: an --ack matches by prefix, and at:1 would ack at:12."""
     return f"{prefix}:{int(n):0{width}d}"
+
+
+def line_key(prefix, line):
+    """A key for one configured job that survives edits to the lines around
+    it, so an ack still means that job on the rerun after another one was
+    removed: 12 hex digits of the sha256 of the stripped line. Fixed width,
+    so no key is a prefix of another; and a digest, so the line's text (an
+    inbox URL with its token, say) is not in the key."""
+    raw = line if isinstance(line, bytes) else line.encode()
+    return f"{prefix}:{hashlib.sha256(raw.strip()).hexdigest()[:12]}"
 
 
 def at_jobs_naming(needles):
@@ -1628,7 +1639,7 @@ def at_jobs_naming(needles):
             continue
         what = _matched(script, needles)
         if what:
-            hits.append((numbered("at", job, 10), f"at job {job}", what))
+            hits.append((numbered("at", job), f"at job {job}", what))
     return hits
 
 
@@ -1647,7 +1658,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 continue
             what = _matched(line, needles)
             if what:
-                hits.append((numbered("crontab", n), f"crontab line {n}", what))
+                hits.append((line_key("crontab", line), f"crontab line {n}", what))
     hits += at_jobs_naming(needles)
     seen, unreadable = set(), 0
     for base in wake_file_roots():
@@ -1680,7 +1691,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 for n, line in enumerate(data.splitlines(), 1):
                     what = _matched(line, needles)
                     if what:
-                        hits.append((numbered(f"file:{path}", n), f"{short(path)}:{n}", what))
+                        hits.append((line_key(f"file:{path}", line), f"{short(path)}:{n}", what))
     if unreadable:
         hits.append(("unreadable", "", f"{unreadable} file(s) in the scanned directories could not be read "
                      "(permissions): a sender there would not be seen"))
@@ -1787,7 +1798,11 @@ def _check_wakeups(rep, con, tid):
                 "(a PR watch or a workflow): it can post here",
                 "ask: keep it (leave the thread unsettled) / stop it (unwatch_pull_request, or t3_workflow_stop)")
 
+    reported = set()
     for key, where, what in files_naming(wake_needles(tid, inboxes)):
+        if key in reported:  # the same job twice, e.g. an identical line: one decision
+            continue
+        reported.add(key)
         if key == "scan":
             unchecked(rep, "files", what, "grep the thread id in the remaining crontabs and unit directories")
             continue

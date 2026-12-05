@@ -2,6 +2,7 @@
 settled. Hermetic: a temporary HOME holding a T3 database built here, a fake
 engine and a fake crontab on PATH."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -269,7 +270,7 @@ class Wakeups(Base):
         with open(os.path.join(cfg, "other"), "w") as f:
             f.write(OTHER_THREAD + "\n")
         rep = self.wake()
-        self.assertEqual(self.keys(rep), ["crontab:000002", "file:" + os.path.realpath(os.path.join(cfg, "thread-id")) + ":000001"])
+        self.assertEqual(self.keys(rep), [self.ckey(2), self.fkey(os.path.realpath(os.path.join(cfg, "thread-id")), 1)])
 
     def test_user_units_outside_dot_config_are_scanned(self):
         # Review round 3 F1: systemd also loads $XDG_DATA_HOME/systemd/user,
@@ -285,14 +286,23 @@ class Wakeups(Base):
             f.write(THREAD + "\n")
         os.environ["XDG_CONFIG_HOME"] = xdg
         self.assertEqual(self.keys(self.wake()),
-                         ["file:" + os.path.realpath(unit) + ":000002",
-                          "file:" + os.path.realpath(os.path.join(xdg, "thread-id")) + ":000001"])
+                         [self.fkey(os.path.realpath(unit), 2),
+                          self.fkey(os.path.realpath(os.path.join(xdg, "thread-id")), 1)])
         data = os.path.join(self.tmp.name, "xdgdata", "systemd", "user")
         os.makedirs(data)
         with open(os.path.join(data, "other.timer"), "w") as f:
             f.write(f"# {INBOX}\n")
         os.environ["XDG_DATA_HOME"] = os.path.join(self.tmp.name, "xdgdata")
-        self.assertIn("file:" + os.path.realpath(os.path.join(data, "other.timer")) + ":000001", self.keys(self.wake()))
+        self.assertIn(self.fkey(os.path.realpath(os.path.join(data, "other.timer")), 1), self.keys(self.wake()))
+
+    def fkey(self, path, n):
+        """The checker's key for line N of a scanned file."""
+        with open(path, "rb") as f:
+            return self.co.line_key("file:" + path, f.read().splitlines()[n - 1])
+
+    def ckey(self, n):
+        with open(self.cron, "rb") as f:
+            return self.co.line_key("crontab", f.read().splitlines()[n - 1])
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -307,7 +317,7 @@ class Wakeups(Base):
                           f"[Service]\nExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
         os.makedirs(os.path.join(self.tmp.name, ".config", "systemd"))
         os.symlink(os.path.dirname(unit), os.path.join(self.tmp.name, ".config", "systemd", "user"))
-        self.assertEqual(self.keys(self.wake()), ["file:" + unit + ":000002"])
+        self.assertEqual(self.keys(self.wake()), [self.fkey(unit, 2)])
 
     def test_unit_directory_resolving_into_a_pruned_config_subtree_is_scanned(self):
         # Review round 5 F1: the target sits in a dot-directory of
@@ -316,12 +326,12 @@ class Wakeups(Base):
                           f"ExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
         os.makedirs(os.path.join(self.tmp.name, ".config", "systemd"))
         os.symlink(os.path.dirname(unit), os.path.join(self.tmp.name, ".config", "systemd", "user"))
-        self.assertEqual(self.keys(self.wake()), ["file:" + unit + ":000001"])
+        self.assertEqual(self.keys(self.wake()), [self.fkey(unit, 1)])
 
     def test_a_file_reached_twice_is_reported_once(self):
         unit = self.write(os.path.join(self.tmp.name, ".config", "systemd", "user", "poll.service"),
                           f"ExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
-        self.assertEqual(self.keys(self.wake()), ["file:" + unit + ":000001"])
+        self.assertEqual(self.keys(self.wake()), [self.fkey(unit, 1)])
 
     def test_systemds_own_unit_paths_are_scanned(self):
         # Review round 7 F1: e.g. /usr/local/lib/systemd/user, which only
@@ -331,7 +341,7 @@ class Wakeups(Base):
         self.assertEqual(self.keys(self.wake()), [])
         with open(self.unit_paths, "w") as f:
             f.write(lib + "\n" + os.path.join(self.tmp.name, "missing") + "\n")
-        self.assertEqual(self.keys(self.wake()), ["file:" + unit + ":000001"])
+        self.assertEqual(self.keys(self.wake()), [self.fkey(unit, 1)])
 
     def test_transient_and_runtime_units_are_scanned(self):
         # `systemd-run --user --on-calendar ...` leaves its timer and
@@ -340,8 +350,8 @@ class Wakeups(Base):
                        f"ExecStart=/usr/bin/curl -d @x http://h/api/hooks/{INBOX}/tok\n")
         u = self.write(os.path.join(self.runtime, "systemd", "user", "x.service"), f"# {THREAD}\n")
         rep = self.wake()
-        self.assertEqual(self.keys(rep), sorted(["file:" + t + ":000001", "file:" + u + ":000001"]))
-        self.assertIn("as an inbox URL", next(i.text for i in rep.items if i.key == "file:" + t + ":000001"))
+        self.assertEqual(self.keys(rep), sorted([self.fkey(t, 1), self.fkey(u, 1)]))
+        self.assertIn("as an inbox URL", next(i.text for i in rep.items if i.key == self.fkey(t, 1)))
 
     def test_system_crontabs_and_user_units_are_scanned(self):
         etc = os.path.join(self.tmp.name, "etc")
@@ -350,10 +360,10 @@ class Wakeups(Base):
         self.write(os.path.join(etc, "systemd", "user", "other.service"), f"# {OTHER_THREAD}\n")
         os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = ":".join(
             (os.path.join(etc, "systemd", "user"), os.path.join(etc, "cron.d"), crontab))
-        self.assertEqual(self.keys(self.wake()), ["file:" + crond + ":000001"])
+        self.assertEqual(self.keys(self.wake()), [self.fkey(crond, 1)])
         with open(crontab, "a") as f:
             f.write(f"*/5 * * * * zops cmd-watch --thread {THREAD}\n")
-        self.assertEqual(self.keys(self.wake()), sorted(["file:" + crond + ":000001", "file:" + crontab + ":000003"]))
+        self.assertEqual(self.keys(self.wake()), sorted([self.fkey(crond, 1), self.fkey(crontab, 3)]))
 
     def test_each_matching_line_of_a_file_is_its_own_question(self):
         # Review round 8 F1: two jobs in one cron.d file are two decisions.
@@ -362,15 +372,22 @@ class Wakeups(Base):
                            f"0 * * * * zops gh-watch --thread {THREAD}\nMAILTO=x\n"
                            f"30 * * * * zops cmd-watch --thread {THREAD} --name v\n")
         os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = os.path.join(etc, "cron.d")
-        self.assertEqual(self.keys(self.wake()), [f"file:{crond}:000001", f"file:{crond}:000003"])
-        self.assertEqual(self.keys(self.wake([f"file:{crond}:000001"])), [f"file:{crond}:000003"])
+        self.assertEqual(self.keys(self.wake()), [self.fkey(crond, 1), self.fkey(crond, 3)])
+        self.assertEqual(self.keys(self.wake([self.fkey(crond, 1)])), [self.fkey(crond, 3)])
 
-    def test_acking_line_1_leaves_line_12(self):
-        lines = [f"*/5 * * * * gh-watch --thread {THREAD}"] + ["MAILTO=x"] * 10 + [f"0 1 * * * cmd-watch --thread {THREAD}"]
+    def test_a_kept_job_stays_acked_when_another_is_removed(self):
+        # Review round 9 F1: keys follow the job, not its line number.
+        stop = f"*/5 * * * * gh-watch --thread {THREAD}"
+        keep = f"0 1 * * * cmd-watch --thread {THREAD} --name v"
         with open(self.cron, "w") as f:
-            f.write("\n".join(lines) + "\n")
-        self.assertEqual(self.keys(self.wake()), ["crontab:000001", "crontab:000012"])
-        self.assertEqual(self.keys(self.wake(["crontab:000001"])), ["crontab:000012"])
+            f.write(f"{stop}\nMAILTO=x\n{keep}\n")
+        kept = "crontab:" + hashlib.sha256(keep.encode()).hexdigest()[:12]
+        self.assertEqual(self.keys(self.wake()), sorted([self.ckey(1), kept]))
+        self.assertEqual(self.keys(self.wake([kept])), [self.ckey(1)])
+        with open(self.cron, "w") as f:  # the user stopped the first job
+            f.write(f"MAILTO=x\n{keep}\n")
+        self.assertEqual(self.keys(self.wake([kept])), [])
+        self.assertNotIn(THREAD, kept)
 
     def test_at_jobs_naming_the_thread_are_wakeups(self):
         bindir = os.path.join(self.tmp.name, "bin")
