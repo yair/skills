@@ -1598,14 +1598,19 @@ def at_jobs_naming(needles):
     inbox. [(key, where, what matched)]; never the script's text."""
     if not have("atq"):
         return []
-    rc, out, _ = run(["atq"], timeout=5)
+    rc, out, err = run(["atq"], timeout=5)
+    if rc != 0:
+        return [("unchecked", "at", f"atq failed ({clean_text(err.strip() or rc, 60)})")]
     hits = []
-    for line in (out.splitlines() if rc == 0 else []):
+    for line in out.splitlines():
         job = line.split()[0] if line.split() else ""
         if not job.isdigit():
             continue
         rc, script, _ = run(["at", "-c", job], timeout=5)
-        what = _matched(script, needles) if rc == 0 else None
+        if rc != 0:
+            hits.append(("unchecked", "at", f"at -c {job} failed"))
+            continue
+        what = _matched(script, needles)
         if what:
             hits.append((f"at:{job}", f"at job {job}", what))
     return hits
@@ -1617,7 +1622,9 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
     thread id or an inbox id: where a sender is configured. Returns
     [(key, where, what matched)]; never a line's text."""
     hits, deadline = [], time.time() + budget
-    rc, out, _ = run(["crontab", "-l"], timeout=5)
+    rc, out, err = run(["crontab", "-l"], timeout=5)
+    if rc != 0 and not re.search(r"\bno crontab\b", err):
+        hits.append(("unchecked", "crontab", f"crontab -l failed ({clean_text(err.strip() or rc, 60)})"))
     if rc == 0:
         for n, line in enumerate(out.splitlines(), 1):
             if line.lstrip().startswith("#"):
@@ -1626,7 +1633,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
             if what:
                 hits.append((f"crontab:{n}", f"crontab line {n}", what))
     hits += at_jobs_naming(needles)
-    seen = set()
+    seen, unreadable = set(), 0
     for base in wake_file_roots():
         if os.path.isfile(base):
             walk = [(os.path.dirname(base), [], [os.path.basename(base)])]
@@ -1650,12 +1657,16 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                     with open(path, "rb") as fh:
                         data = fh.read()
                 except OSError:
+                    unreadable += 1
                     continue
                 for n, line in enumerate(data.splitlines(), 1):
                     what = _matched(line, needles)
                     if what:
                         hits.append((f"file:{path}", f"{short(path)}:{n}", what))
                         break
+    if unreadable:
+        hits.append(("unreadable", "", f"{unreadable} file(s) in the scanned directories could not be read "
+                     "(permissions): a sender there would not be seen"))
     return hits
 
 
@@ -1762,6 +1773,12 @@ def _check_wakeups(rep, con, tid):
     for key, where, what in files_naming(wake_needles(tid, inboxes)):
         if key == "scan":
             unchecked(rep, "files", what, "grep the thread id in the remaining crontabs and unit directories")
+            continue
+        if key == "unchecked":
+            unchecked(rep, where, what, "crontab -l" if where == "crontab" else "atq; at -c N")
+            continue
+        if key == "unreadable":
+            rep.add("INFO", "wake", "unreadable", what)
             continue
         found += 1
         # Only where and what matched: the line itself may hold an inbox URL and its token.

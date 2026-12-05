@@ -172,8 +172,10 @@ The checker's WAKE items are the start. Then check what it can't see:
   another account's crontab, another session. The digest shows them. The
   checker reads only this account's crontab and `at` queue, its config and
   systemd unit directories, and the system crontabs and user units in
-  `/etc`. It can't see other accounts, other hosts, or a script that
-  builds the thread id when it runs.
+  `/etc`. It can't see other accounts, other hosts, a script that builds
+  the thread id when it runs, files over 64 KiB, files more than four
+  directories deep, or files it can't read (it counts those in an INFO
+  line).
 - **INFO inbox senders** that look like automations and match nothing
   above, such as a poller that reads its thread id from somewhere else.
 

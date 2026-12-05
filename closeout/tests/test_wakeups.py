@@ -215,6 +215,23 @@ class Wakeups(Base):
         self.co.files_naming = lambda needles: [("scan", "", "~/.config scan stopped after 3s")]
         self.assertEqual(self.keys(self.wake()), ["unchecked:files"])
 
+    def test_no_crontab_is_no_question_but_a_failing_one_is(self):
+        self.assertEqual(self.keys(self.wake()), [])  # the fake says "no crontab for ..."
+        self.write(os.path.join(self.tmp.name, "bin", "crontab"), "#!/bin/sh\necho 'cannot open' >&2\nexit 1\n")
+        self.assertEqual(self.keys(self.wake()), ["unchecked:crontab"])
+
+    def test_failing_at_queue_fails_closed(self):
+        self.write(os.path.join(self.tmp.name, "bin", "atq"), "#!/bin/sh\necho 'atd down' >&2\nexit 1\n")
+        self.assertEqual(self.keys(self.wake()), ["unchecked:at"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_unreadable_files_are_counted(self):
+        path = self.write(os.path.join(self.tmp.name, ".config", "secret"), "x\n")
+        os.chmod(path, 0)
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), [])
+        self.assertIn("1 file(s)", next(i.text for i in rep.items if i.key == "unreadable"))
+
     def test_missing_optional_tables_are_no_question(self):
         self.sql("drop table workflow_runs")
         self.sql("drop table orchestration_v2_projection_subagents")
