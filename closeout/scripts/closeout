@@ -1858,12 +1858,17 @@ def _check_wakeups(rep, con, tid):
                      (*inboxes, since))
         senders = {}
         for body, at in rows:
+            # Whoever holds the URL chooses the body: `from` may be missing,
+            # empty, a number, an object, or the body no JSON object at all.
             try:
-                who = json.loads(body or "{}").get("from") or "(no from)"
-            except (json.JSONDecodeError, AttributeError):
-                who = "(unreadable)"
+                data = json.loads(body or "{}")
+            except (json.JSONDecodeError, TypeError, ValueError):
+                data = None
+            who = data.get("from") if isinstance(data, dict) else None
+            who = who.strip() if isinstance(who, str) and who.strip() else (
+                "(no from)" if isinstance(data, dict) else "(unreadable body)")
             n, last = senders.get(who, (0, ""))
-            senders[who] = (n + 1, max(last, at or ""))
+            senders[who] = (n + 1, max(last, str(at or "")))
         for who, (n, last) in sorted(senders.items(), key=lambda x: -x[1][0]):
             rep.add("INFO", "wake", "sender:" + clean_text(who, 40),
                     f"inbox sender in the last {WAKE_SENDER_DAYS} days: \"{clean_text(who)}\" x{n}, last {last[:16]}",

@@ -234,7 +234,9 @@ it (a crontab's environment). So the key stays with the job when other
 jobs are removed, the same line under another environment is another
 job, and no key holds any of the line's text. Byte-identical copies of a
 job are one item that says how many copies there are; whichever copy is
-kept, its ack holds. `at` job ids are
+kept, its ack holds. The same ack would also hold both copies, so when the
+user keeps one and stops the rest, run the checker again without that ack,
+see that the item now says one copy, and only then ack it. `at` job ids are
 zero-padded so no key is a prefix of another.
 
 Repeat any PARKED lines at the end of the report, in one line each. They

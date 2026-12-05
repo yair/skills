@@ -455,6 +455,24 @@ class Wakeups(Base):
         self.assertEqual(self.keys(rep, "INFO"), ["sender:Engine", "sender:poller"])
         self.assertIn("x2", next(i.text for i in rep.items if i.key == "sender:poller"))
 
+    def test_odd_sender_bodies_never_break_the_check(self):
+        # Review round 12 F1: `from` is the sender's choice, any JSON type.
+        now = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        for body in (json.dumps({"from": {"x": 1}, "text": "t"}), json.dumps({"from": ["a"], "text": "t"}),
+                     json.dumps({"from": 7, "text": "t"}), json.dumps({"from": "  ", "text": "t"}),
+                     json.dumps(["a", "b"]), "not json", None):
+            self.sql("insert into scheduled_task_webhook_deliveries values (?,?,?, 'accepted')", INBOX, now, body)
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), [])
+        self.assertEqual(self.keys(rep, "INFO"), ["sender:(no from)", "sender:(unreadable body)"])
+        self.sql("insert into scheduled_tasks values ('s1','reminder',1,?,?,'2026-12-11T09:00:00Z',null)",
+                 json.dumps({"type": "once"}), THREAD)
+        self.transcript()
+        out = subprocess.run([sys.executable, SCRIPT, "check", "--session", SESSION, "--json"],
+                             capture_output=True, text=True, cwd=self.tmp.name, timeout=60)
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertEqual(json.loads(out.stdout)["exit"], 2)
+
     # --- acks and the verdict
 
     def test_ack_holds_a_wakeup(self):
