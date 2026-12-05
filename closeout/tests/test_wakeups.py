@@ -61,7 +61,12 @@ class Wakeups(Base):
         # Nothing of the host's: no system roots, an empty `at` queue. The
         # CLI tests' checker inherits all of this.
         os.environ["CLOSEOUT_SYSTEM_SENDER_ROOTS"] = ""
-        for name, body in (("atq", "#!/bin/sh\nexit 0\n"), ("at", "#!/bin/sh\nexit 1\n")):
+        self.unit_paths = os.path.join(self.tmp.name, "unit-paths")
+        open(self.unit_paths, "w").close()
+        os.environ["FAKE_UNIT_PATHS"] = self.unit_paths
+        for name, body in (("atq", "#!/bin/sh\nexit 0\n"), ("at", "#!/bin/sh\nexit 1\n"),
+                           ("systemd-analyze", '#!/bin/sh\n[ "$1 $2" = "--user unit-paths" ] || exit 2\n'
+                                               'cat "$FAKE_UNIT_PATHS"\n')):
             with open(os.path.join(bindir, name), "w") as f:
                 f.write(body)
             os.chmod(os.path.join(bindir, name), 0o755)
@@ -315,6 +320,16 @@ class Wakeups(Base):
     def test_a_file_reached_twice_is_reported_once(self):
         unit = self.write(os.path.join(self.tmp.name, ".config", "systemd", "user", "poll.service"),
                           f"ExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
+        self.assertEqual(self.keys(self.wake()), ["file:" + unit])
+
+    def test_systemds_own_unit_paths_are_scanned(self):
+        # Review round 7 F1: e.g. /usr/local/lib/systemd/user, which only
+        # systemd's list names.
+        lib = os.path.join(self.tmp.name, "usr", "local", "lib", "systemd", "user")
+        unit = self.write(os.path.join(lib, "desk-poll.service"), f"ExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
+        self.assertEqual(self.keys(self.wake()), [])
+        with open(self.unit_paths, "w") as f:
+            f.write(lib + "\n" + os.path.join(self.tmp.name, "missing") + "\n")
         self.assertEqual(self.keys(self.wake()), ["file:" + unit])
 
     def test_transient_and_runtime_units_are_scanned(self):

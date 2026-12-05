@@ -1566,11 +1566,21 @@ def system_sender_roots():
     return tuple(x for x in env.split(":") if x) if env is not None else SYSTEM_SENDER_ROOTS
 
 
+def systemd_user_unit_paths():
+    """systemd's own list of user-unit directories (`systemd-analyze --user
+    unit-paths`, which needs no user bus), or [] without it."""
+    if not have("systemd-analyze"):
+        return []
+    rc, out, _ = run(["systemd-analyze", "--user", "unit-paths"], timeout=10)
+    return [x.strip() for x in out.splitlines() if x.strip().startswith("/")] if rc == 0 else []
+
+
 def wake_file_roots():
     """Where a sender's configuration can live, each resolved, so a
     symlinked directory (units kept in a dotfiles checkout, say) is
     scanned at its target: the XDG config directory, every systemd
-    per-user unit directory (config, data, runtime, transient units from
+    user-unit directory (systemd's own list, plus the per-user ones as a
+    fallback: config, data, runtime, the transient units of
     `systemd-run --user`, user.control), and the system roots. Each
     distinct root is walked, even one inside another: the broader walk
     skips dot-directories and symlinked ones. files_naming reads each
@@ -1584,7 +1594,7 @@ def wake_file_roots():
         candidates += [os.path.join(base, "systemd", "user"), os.path.join(base, "systemd", "user.control")]
     candidates += [os.path.join(data, "systemd", "user"), os.path.join(runtime, "systemd", "user"),
                    os.path.join(runtime, "systemd", "transient"), os.path.join(runtime, "systemd", "user.control"),
-                   *system_sender_roots()]
+                   *systemd_user_unit_paths(), *system_sender_roots()]
     roots = []
     for r in candidates:
         r = os.path.realpath(r)
