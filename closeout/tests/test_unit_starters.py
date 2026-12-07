@@ -1,0 +1,217 @@
+"""closeout unit-starters: what on disk can start a user unit, as systemd
+itself resolves it. Hermetic: a temporary HOME with unit directories built
+here, and fake `systemd-analyze` and `systemctl` first on PATH. The fake
+systemctl answers from a JSON map, standing in for systemd's parser (it
+returns dependencies already resolved, as the real one does)."""
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_false_positives import SCRIPT, Base  # noqa: E402
+
+FAKE_ANALYZE = '''#!/bin/sh
+[ "$1 $2" = "--user unit-paths" ] || exit 2
+[ -f "$FAKE_UNIT_PATHS_FAIL" ] && exit 1
+cat "$FAKE_UNIT_PATHS"
+'''
+
+FAKE_SYSTEMCTL = '''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+assert a[:2] == ["--user", "show"], a
+name, props = a[2], [a[i + 1] for i in range(3, len(a), 2) if a[i] == "-p"]
+with open(os.environ["FAKE_SYSTEMCTL"]) as f:
+    units = json.load(f)
+unit = units.get(name, {"LoadState": "not-found"})
+if unit == "FAIL":
+    print("Failed to connect to bus", file=sys.stderr)
+    sys.exit(1)
+if unit == "SILENT":
+    sys.exit(0)
+for p in props:
+    if p in unit:
+        print(f"{p}={unit[p]}")
+'''
+
+
+class UnitStarters(Base):
+    def setUp(self):
+        super().setUp()
+        bindir = os.path.join(self.tmp.name, "bin")
+        for name, body in (("systemd-analyze", FAKE_ANALYZE), ("systemctl", FAKE_SYSTEMCTL)):
+            with open(os.path.join(bindir, name), "w") as f:
+                f.write(body)
+            os.chmod(os.path.join(bindir, name), 0o755)
+        self.user = os.path.join(self.tmp.name, ".config", "systemd", "user")
+        os.makedirs(self.user)
+        self.missing = os.path.join(self.tmp.name, "no", "such", "dir")
+        self.paths = os.path.join(self.tmp.name, "unit-paths")
+        with open(self.paths, "w") as f:
+            f.write(f"{self.user}\n{self.missing}\n")
+        os.environ["FAKE_UNIT_PATHS"] = self.paths
+        os.environ["FAKE_UNIT_PATHS_FAIL"] = os.path.join(self.tmp.name, "analyze-fails")
+        self.map = os.path.join(self.tmp.name, "systemctl.json")
+        os.environ["FAKE_SYSTEMCTL"] = self.map
+        self.units = {"poll.service": {"LoadState": "loaded", "Names": "poll.service poll-alias.service"}}
+        self.save()
+
+    def save(self):
+        with open(self.map, "w") as f:
+            json.dump(self.units, f)
+
+    def unit(self, rel, props=None, body="[Unit]\n"):
+        path = os.path.join(self.user, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(body)
+        if props is not None:
+            self.units[os.path.basename(rel)] = {"LoadState": "loaded", **props}
+            self.save()
+        return path
+
+    def starters(self, unit="poll.service"):
+        return self.co.unit_starters(unit)
+
+    def test_dependencies_as_systemd_resolves_them_are_found(self):
+        self.unit("poll.service")  # its own entry (with its alias) is already in the map
+        self.unit("poll.timer", {"Triggers": "poll.service"})
+        # `OnFailure = %p-handler.service` in backup.service, resolved by systemd
+        self.unit("backup.service", {"OnFailure": "poll-handler.service"})
+        self.unit("watcher.service", {"Wants": "other.service poll.service", "Requires": ""})
+        self.unit("aliased.service", {"BindsTo": "poll-alias.service"})  # by its alias
+        self.unit("quiet.service", {"Wants": "unrelated.service"})
+        self.unit("poll-handler.service", {"LoadState": "loaded"})
+        starters, problems = self.starters()
+        self.assertEqual(problems, [])
+        self.assertEqual(starters, [("aliased.service", "BindsTo", "poll-alias.service"),
+                                    ("poll.timer", "Triggers", "poll.service"),
+                                    ("watcher.service", "Wants", "poll.service")])
+        self.assertEqual(self.starters("poll-handler.service")[0],
+                         [("backup.service", "OnFailure", "poll-handler.service")])
+
+    def test_templates_drop_ins_and_other_files_are_not_queried(self):
+        self.unit("poll.service")
+        self.unit("failure-handler@.service")  # not in the map: a query would be not-found
+        self.unit("poll.service.d/override.conf")
+        self.unit("README")
+        self.unit("timers.target.wants/poll.timer", {"Triggers": "poll.service"})
+        starters, problems = self.starters()
+        self.assertEqual((starters, problems), ([("poll.timer", "Triggers", "poll.service")], []))
+
+    def test_linked_unit_files_are_followed(self):
+        outside = os.path.join(self.tmp.name, "elsewhere")
+        os.makedirs(outside)
+        target = os.path.join(outside, "starter.service")
+        with open(target, "w") as f:
+            f.write("[Unit]\nWants=poll.service\n")
+        os.symlink(target, os.path.join(self.user, "starter.service"))
+        linked_dir = os.path.join(self.tmp.name, "linked-dir")
+        os.makedirs(linked_dir)
+        with open(os.path.join(linked_dir, "deep.timer"), "w") as f:
+            f.write("[Timer]\n")
+        os.symlink(linked_dir, os.path.join(self.user, "default.target.wants"))
+        self.units.update({"starter.service": {"LoadState": "loaded", "Wants": "poll.service"},
+                           "deep.timer": {"LoadState": "loaded", "Triggers": "poll.service"}})
+        self.save()
+        starters, problems = self.starters()
+        self.assertEqual(problems, [])
+        self.assertEqual(starters, [("deep.timer", "Triggers", "poll.service"),
+                                    ("starter.service", "Wants", "poll.service")])
+
+    def test_link_loop_ends(self):
+        os.symlink(self.user, os.path.join(self.user, "loop.wants"))
+        self.unit("poll.timer", {"Triggers": "poll.service"})
+        self.assertEqual(self.starters(), ([("poll.timer", "Triggers", "poll.service")], []))
+
+    # --- fail closed: every gap is a problem, never an empty answer
+
+    def test_failed_query_is_a_problem(self):
+        self.unit("poll.timer")
+        self.units["poll.timer"] = "FAIL"
+        self.save()
+        starters, problems = self.starters()
+        self.assertEqual(starters, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("poll.timer: systemctl --user show failed", problems[0])
+
+    def test_answer_without_load_state_is_a_problem(self):
+        self.unit("poll.timer")
+        self.units["poll.timer"] = "SILENT"
+        self.save()
+        self.assertEqual(self.starters()[1], ["poll.timer: LoadState=missing"])
+
+    def test_unit_systemd_cannot_load_is_a_problem(self):
+        self.unit("broken.service", {"LoadState": "bad-setting", "Wants": "poll.service"})
+        self.assertEqual(self.starters(), ([], ["broken.service: LoadState=bad-setting"]))
+
+    def test_broken_link_is_a_problem(self):
+        os.symlink(os.path.join(self.tmp.name, "gone.service"), os.path.join(self.user, "gone.service"))
+        starters, problems = self.starters()
+        self.assertEqual(len(problems), 1)
+        self.assertIn("gone.service: broken link or unreadable", problems[0])
+
+    def test_unreadable_directory_is_a_problem(self):
+        sub = os.path.join(self.user, "locked.wants")
+        os.makedirs(sub)
+        os.chmod(sub, 0)
+        try:
+            if os.access(sub, os.R_OK):
+                self.skipTest("running as root")
+            problems = self.starters()[1]
+        finally:
+            os.chmod(sub, 0o755)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("locked.wants", problems[0])
+
+    def test_unit_paths_failure_is_a_problem(self):
+        open(os.environ["FAKE_UNIT_PATHS_FAIL"], "w").close()
+        self.assertEqual(self.starters(), ([], ["systemd-analyze --user unit-paths failed (rc 1)"]))
+
+    def test_query_of_the_unit_itself_failing_is_a_problem(self):
+        self.units["poll.service"] = "FAIL"
+        self.save()
+        starters, problems = self.starters()
+        self.assertEqual(starters, [])
+        self.assertIn("poll.service: systemctl --user show failed", problems[0])
+
+    def test_missing_directories_are_skipped_quietly(self):
+        self.assertFalse(os.path.exists(self.missing))
+        self.assertEqual(self.starters(), ([], []))
+
+    # --- the command
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, SCRIPT, "unit-starters", *args], cwd=self.tmp.name,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_exit_codes_and_no_files_written(self):
+        r = self.cli("poll.service")
+        self.assertEqual((r.returncode, r.stdout), (0, "no unit file on disk can start poll.service\n"))
+        self.assertIn("by hand: templates", r.stderr)
+        self.unit("poll.timer", {"Triggers": "poll.service"})
+        before = sorted(os.listdir(self.tmp.name))
+        r = self.cli("poll.service")
+        self.assertEqual((r.returncode, r.stdout), (1, "poll.timer: Triggers=poll.service\n"))
+        self.units["other.timer"] = "FAIL"
+        self.save()
+        self.unit("other.timer")
+        r = self.cli("poll.service", "--json")
+        self.assertEqual(r.returncode, 2)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["starters"], [{"unit": "poll.timer", "property": "Triggers", "names": "poll.service"}])
+        self.assertEqual(len(out["problems"]), 1)
+        self.assertEqual(sorted(os.listdir(self.tmp.name)), before)  # the command writes nothing
+
+    def test_not_a_unit_name_is_refused(self):
+        for bad in ("poll", "../poll.service", "poll.conf"):
+            r = self.cli(bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("is not a unit name", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

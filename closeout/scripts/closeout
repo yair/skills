@@ -2284,6 +2284,131 @@ def cmd_session(args):
     return 0
 
 
+# --------------------------------------------------------------------------
+# unit-starters: what on disk can start a user unit, as systemd resolves it
+
+UNIT_SUFFIXES = (".service", ".socket", ".target", ".device", ".mount", ".automount", ".swap",
+                 ".timer", ".path", ".slice", ".scope")
+# Dependencies that can start a unit (Triggers= is a timer, socket or path
+# unit's). A property this systemd doesn't know is a directive it can't
+# have, so it simply comes back absent.
+START_PROPS = ("Wants", "Requires", "Requisite", "BindsTo", "PartOf", "Upholds", "OnSuccess",
+               "OnFailure", "Triggers")
+
+
+def systemctl_show(name, props):
+    """(properties, problem) from `systemctl --user show`, which loads a unit
+    from disk without starting it. Any failure is a problem, never empty."""
+    cmd = ["systemctl", "--user", "show", name]
+    for p in props:
+        cmd += ["-p", p]
+    rc, out, err = run(cmd, timeout=20)
+    if rc != 0:
+        return None, f"{name}: systemctl --user show failed (rc {rc}: {clean_text(err.strip(), 120)})"
+    values = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            values[k] = v
+    return values, None
+
+
+def unit_files_on_disk(problems):
+    """Names of the non-template unit files in every user-unit directory
+    systemd lists that exists, links followed (systemd loads a linked file
+    from its target), drop-in directories skipped. Each directory or link
+    that can't be read is a problem."""
+    if not have("systemd-analyze"):
+        problems.append("systemd-analyze not found")
+        return set()
+    rc, out, err = run(["systemd-analyze", "--user", "unit-paths"], timeout=10)
+    dirs = [x.strip() for x in out.splitlines() if x.strip().startswith("/")]
+    if rc != 0 or not dirs:
+        problems.append(f"systemd-analyze --user unit-paths failed (rc {rc})")
+        return set()
+    names, seen = set(), set()
+
+    def walk_error(e):
+        problems.append(f"{e.filename}: {e.strerror or e}")
+
+    for top in dirs:
+        if not os.path.lexists(top):
+            continue
+        if not os.path.isdir(top):
+            problems.append(f"{top}: listed by systemd but not a readable directory")
+            continue
+        for root, subdirs, files in os.walk(top, onerror=walk_error, followlinks=True):
+            real = os.path.realpath(root)
+            if real in seen:  # a link loop, or the same directory twice
+                subdirs[:] = []
+                continue
+            seen.add(real)
+            subdirs[:] = [d for d in subdirs if not d.endswith(".d")]
+            for f in files:
+                if not f.endswith(UNIT_SUFFIXES) or "@." in f:
+                    continue  # templates have no dependencies until an instance exists
+                path = os.path.join(root, f)
+                if not os.path.exists(path) or not os.access(path, os.R_OK):
+                    problems.append(f"{path}: broken link or unreadable")
+                    continue
+                names.add(f)
+    return names
+
+
+def unit_starters(unit):
+    """(starters, problems). starters: (unit file, property, name) for every
+    unit file on disk whose dependencies, as systemd itself resolves them
+    (whitespace, continuation lines, drop-ins, specifiers), name `unit` or
+    one of its aliases. problems: every reason the answer is incomplete;
+    any one means the unit is not shown inactive."""
+    problems = []
+    if not have("systemctl"):
+        return [], ["systemctl not found"]
+    own, problem = systemctl_show(unit, ("LoadState", "Names"))
+    if problem:
+        return [], [problem]
+    if own.get("LoadState") not in ("loaded", "not-found", "masked"):
+        problems.append(f"{unit}: LoadState={own.get('LoadState') or 'missing'}")
+    targets = {unit} | set(own.get("Names", "").split())
+    starters = []
+    for name in sorted(unit_files_on_disk(problems)):
+        values, problem = systemctl_show(name, ("LoadState",) + START_PROPS)
+        if problem:
+            problems.append(problem)
+            continue
+        if values.get("LoadState") != "loaded":
+            problems.append(f"{name}: LoadState={values.get('LoadState') or 'missing'}")
+            continue
+        if name in targets:
+            continue
+        for prop in START_PROPS:
+            for hit in sorted(targets & set(values.get(prop, "").split())):
+                starters.append((name, prop, hit))
+    return starters, problems
+
+
+def cmd_unit_starters(args):
+    unit = args.unit
+    if not unit.endswith(UNIT_SUFFIXES) or "/" in unit:
+        print(f"closeout unit-starters: {unit!r} is not a unit name (e.g. poll.service)", file=sys.stderr)
+        return 2
+    starters, problems = unit_starters(unit)
+    if args.json:
+        print(json.dumps({"unit": unit, "starters": [{"unit": u, "property": p, "names": n}
+                                                     for u, p, n in starters],
+                          "problems": problems}, indent=1))
+    else:
+        for u, p, n in starters:
+            print(f"{u}: {p}={n}")
+        for p in problems:
+            print(f"unchecked: {p}")
+        if not starters and not problems:
+            print(f"no unit file on disk can start {unit}")
+        print("by hand: templates (NAME@.service), D-Bus SystemdService=, scripts and crontab lines "
+              "that start it by name", file=sys.stderr)
+    return 2 if problems else 1 if starters else 0
+
+
 def main():
     ap = argparse.ArgumentParser(prog="closeout", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2308,6 +2433,11 @@ def main():
     s = sub.add_parser("session", help="print the detected session")
     s.add_argument("--session")
     s.set_defaults(fn=cmd_session)
+    u = sub.add_parser("unit-starters", help="what on disk can start a user unit, as systemd resolves it "
+                                             "(exit 0 nothing, 1 found, 2 incomplete)")
+    u.add_argument("unit")
+    u.add_argument("--json", action="store_true")
+    u.set_defaults(fn=cmd_unit_starters)
     args = ap.parse_args()
     sys.exit(args.fn(args))
 

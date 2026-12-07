@@ -204,31 +204,26 @@ it is enabled (`systemctl --user is-enabled UNIT`):
 
 Those commands see only the units the manager has loaded. A unit that
 isn't loaded yet can still start this one later, so ask systemd about
-every unit file on disk too. Don't grep the files for dependencies:
-systemd's syntax has whitespace around `=`, continuation lines,
-drop-ins, aliases and specifiers (`OnFailure=%p-handler.service`), and
-only its own parser gets all of them right. `systemctl --user show`
-loads a unit from disk to answer, without starting it, and prints its
-dependencies as systemd resolves them. DIRS is every directory
-`systemd-analyze --user unit-paths` lists that exists (most of the list
-usually doesn't):
+every unit file on disk too:
 
 ```
-for u in $(find -L DIRS -type f -name '*.*' ! -name '*@.*' ! -path '*.d/*' -printf '%f\n' | sort -u); do
-  systemctl --user show "$u" -p LoadState -p Wants -p Requires -p Requisite -p BindsTo \
-    -p PartOf -p Upholds -p OnSuccess -p OnFailure -p Triggers | sed "s|^|$u: |"
-done > units.txt
-grep -F UNIT units.txt | grep -v "^UNIT: "        # what can start it
-grep ': LoadState=' units.txt | grep -v '=loaded$'  # what systemd couldn't load
+closeout unit-starters UNIT
 ```
 
-Every line the first grep prints names a unit that can start this one
-(`Triggers=` is a timer, socket or path unit). A unit the second grep
-prints couldn't be read, so the check isn't finished. Then the cases
-`show` can't answer:
+It runs `systemctl --user show` on every unit file in the directories
+`systemd-analyze --user unit-paths` lists (links followed, since systemd
+loads a linked file from its target). That loads each unit without
+starting it and gives its `Wants=`, `Requires=`, `Requisite=`,
+`BindsTo=`, `PartOf=`, `Upholds=`, `OnSuccess=`, `OnFailure=` and
+`Triggers=` (a timer's, socket's or path unit's) as systemd's own parser
+resolves them: whitespace, continuation lines, drop-ins, aliases and
+specifiers such as `OnFailure=%p-handler.service`. Don't grep unit files
+for dependencies instead; only systemd's parser gets all of that right.
+It prints each unit that can start this one and exits 1; exits 0 when
+none can; and exits 2, with an `unchecked:` line for each gap, when any
+directory, link or query failed or a unit didn't load. Exit 2 means the
+check isn't finished. Then the cases it can't answer:
 
-- its other names: `systemctl --user show UNIT -p Names` lists its
-  aliases; run the loop for each;
 - template files (`NAME@.service`) have no dependencies until they have
   an instance. Read them by hand, and treat any instance you can't rule
   out as able to start the unit;
@@ -236,9 +231,9 @@ prints couldn't be read, so the check isn't finished. Then the cases
   `~/.local/share/dbus-1/services`, `/usr/local/share/dbus-1/services` or
   `/usr/share/dbus-1/services` (`grep -RlF` in those that exist);
 - a script or another unit's command that starts it by name
-  (`systemctl --user start`, `systemd-run`): `grep -RlF BASE DIRS`, BASE
-  being the unit's name without its suffix and `@instance`, and the
-  crontab.
+  (`systemctl --user start`, `systemd-run`): `grep -RlF BASE` over the
+  unit directories that exist and the crontab, BASE being the unit's
+  name without its suffix and `@instance`.
 
 A reference you can't resolve (a name a script builds when it runs, a
 generator) counts as one that can start it. Any error from these
