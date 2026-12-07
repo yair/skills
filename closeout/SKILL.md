@@ -203,25 +203,40 @@ it is enabled (`systemctl --user is-enabled UNIT`):
   `systemctl --user list-dependencies --reverse UNIT`.
 
 Those commands see only the units the manager has loaded. A unit that
-isn't loaded yet can still start this one later, so also search every
-directory `systemd-analyze --user unit-paths` lists that exists (DIRS
-below; most of the list usually doesn't), drop-in directories (`*.d/`)
-included. systemd follows a linked unit file to its target,
-even one outside these directories, so the search must follow links
-too:
+isn't loaded yet can still start this one later, so also search the
+files. DIRS is every directory `systemd-analyze --user unit-paths` lists
+that exists (most of the list usually doesn't), drop-ins (`*.d/`)
+included. systemd follows a linked unit file to its target, even one
+outside DIRS, so every search follows links. BASE is the unit's name
+without its suffix and without any `@instance` (`backup` for
+`backup.service`, `failure-handler` for `failure-handler@backup.service`).
+Search for BASE, not only the full name, because systemd builds names
+from specifiers: `OnFailure=failure-handler@%N.service` starts
+`failure-handler@backup.service` without spelling it out.
 
-- a `.timer`, `.socket` or `.path` file with the unit's own name, or its
-  template's (`NAME@`): these activate it without naming it
-  (`find -L DIRS \( -name 'NAME.*' -o -name 'NAME@.*' \)`, NAME being
-  the unit's name without its suffix);
-- any unit file or drop-in that names it, read through links
-  (`grep -RlF UNIT DIRS`; capital `R`, since `-r` skips linked files),
-  such as `Wants=`, `Requires=`, `BindsTo=`, `Upholds=`, `OnSuccess=`,
-  `OnFailure=` or a timer's `Unit=`;
-- a link named after it in a `*.wants/`, `*.requires/` or `*.upholds/`
-  directory (`find -L DIRS -name UNIT`).
+- every file in DIRS that mentions BASE, read through links
+  (`grep -RlF BASE DIRS`; capital `R`, since `-r` skips linked files).
+  That finds a `.timer`, `.socket` or `.path` of the same name (it
+  activates the unit without naming it), and a `Wants=`, `Requires=`,
+  `BindsTo=`, `Upholds=`, `OnSuccess=`, `OnFailure=` or a timer's
+  `Unit=` that names it, specifiers included;
+- every dependency that uses a specifier, whatever it spells
+  (`grep -RE '^(Wants|Requires|Requisite|BindsTo|PartOf|Upholds|OnSuccess|OnFailure|Unit|Also)=.*%' DIRS`):
+  `OnFailure=%p-handler.service` in `backup.service` starts
+  `backup-handler.service`. Expand each for the unit it sits in;
+- every file or link named after it (`find -L DIRS -name 'BASE*'`), such
+  as a link in a `*.wants/`, `*.requires/` or `*.upholds/` directory;
+- its aliases: each `Alias=` in its own `[Install]` section, searched
+  the same way, and links that point at it under another name
+  (`find DIRS -lname '*BASE*'`);
+- D-Bus activation: a `SystemdService=` naming it in
+  `~/.local/share/dbus-1/services`, `/usr/local/share/dbus-1/services` or
+  `/usr/share/dbus-1/services` (`grep -RlF BASE` in those that exist).
 
-A link whose target you can't read, or any error from these commands,
+Read each hit: a reference that can resolve to this unit counts. A
+reference you can't resolve (a specifier you can't expand, a generator,
+a name a script builds when it runs) counts as one that can start it. A
+link whose target you can't read, or any error from these commands,
 means the check isn't finished.
 
 Each unit you find this way is checked the same way, in turn. A unit in
