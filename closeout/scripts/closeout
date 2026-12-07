@@ -2369,13 +2369,41 @@ PROBE_INSTANCE = "closeoutprobe" + uuid.uuid4().hex[:12]
 MAX_UNIT_QUERIES = 5000
 
 
+def unit_parts(name):
+    """(prefix, instance, suffix) of a unit name, the type suffix split off
+    first: instance is None for a plain unit, "" for a template
+    (worker@.service) and the rest for an instance, which may itself begin
+    with a dot (worker@.blue.service). None when it isn't a unit name."""
+    if not isinstance(name, str) or "/" in name:
+        return None
+    for suffix in UNIT_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            prefix, at, inst = name[:-len(suffix)].partition("@")
+            if not prefix:
+                return None
+            return prefix, (inst if at else None), suffix
+    return None
+
+
+def is_template(name):
+    parts = unit_parts(name)
+    return bool(parts) and parts[1] == ""
+
+
+def template_of(name):
+    """worker@.service for an instance worker@<anything>.service, else None."""
+    parts = unit_parts(name)
+    return f"{parts[0]}@{parts[2]}" if parts and parts[1] else None
+
+
 def unit_query(name):
     """(name to give `systemctl show`, name to report) for a unit file or
     directory owner name, or None when it isn't a unit name."""
-    if not name.endswith(UNIT_SUFFIXES) or "/" in name:
+    parts = unit_parts(name)
+    if not parts:
         return None
-    if "@." in name:
-        return name.replace("@.", f"@{PROBE_INSTANCE}.", 1), f"{name} (any instance)"
+    if parts[1] == "":
+        return f"{parts[0]}@{PROBE_INSTANCE}{parts[2]}", f"{name} (any instance)"
     return name, name
 
 
@@ -2490,9 +2518,8 @@ def unit_starters(unit):
     # an Accept=yes socket's Triggers= names the template. Under each of its
     # names, so an alias instance also matches the canonical template.
     for t in list(targets):
-        base, at, rest = t.partition("@")
-        if at and not rest.startswith(".") and "." in rest:
-            targets.add(f"{base}@{rest[rest.rfind('.'):]}")
+        if template_of(t):
+            targets.add(template_of(t))
     starters = []
     # The units on disk first; then every concrete instance (name@inst.*)
     # their resolved dependencies name, which may have no file or directory
@@ -2522,7 +2549,7 @@ def unit_starters(unit):
             # A stand-in for a template: systemd prefers a file of that exact
             # instance name if one exists, so make sure it loaded a template
             # file (NAME@.suffix), which an alias may name differently.
-            if "@." not in os.path.basename(values.get("FragmentPath", "")):
+            if not is_template(os.path.basename(values.get("FragmentPath", ""))):
                 problems.append(f"{shown}: the stand-in {name} loaded "
                                 f"{values.get('FragmentPath') or 'no file'}, not the template")
                 continue
@@ -2546,13 +2573,11 @@ def unit_starters(unit):
                 for dep in deps:
                     if PROBE_INSTANCE in dep:
                         pattern = dep.replace(PROBE_INSTANCE, "*")
-                        named = [t for t in sorted(targets) if "@." not in t and fnmatch.fnmatchcase(t, pattern)]
+                        named = [t for t in sorted(targets) if not is_template(t) and fnmatch.fnmatchcase(t, pattern)]
                         if named:
                             problems.append(f"{shown}: {prop}={pattern} names {named[0]} for some instance")
             for dep in deps:
-                base, at, inst = dep.partition("@")
-                if at and inst and not inst.startswith(".") and PROBE_INSTANCE not in dep \
-                        and dep.endswith(UNIT_SUFFIXES) and dep not in queued:
+                if template_of(dep) and PROBE_INSTANCE not in dep and dep not in queued:
                     if len(queued) >= MAX_UNIT_QUERIES:
                         problems.append(f"more than {MAX_UNIT_QUERIES} units to query: stopped")
                         queue.clear()
@@ -2565,7 +2590,7 @@ def unit_starters(unit):
 
 def cmd_unit_starters(args):
     unit = args.unit
-    if not unit.endswith(UNIT_SUFFIXES) or "/" in unit:
+    if unit_parts(unit) is None:
         print(f"closeout unit-starters: {unit!r} is not a unit name (e.g. poll.service)", file=sys.stderr)
         return 2
     starters, problems = unit_starters(unit)

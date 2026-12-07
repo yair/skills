@@ -215,6 +215,37 @@ class UnitStarters(Base):
         for n in ("worker@blue.service", "worker-alias@blue.service"):
             self.assertEqual(self.starters(n), ([("worker.socket", "Triggers", "worker@.service")], []), n)
 
+    def test_instances_whose_name_begins_with_a_dot(self):
+        # Round 25: worker@.blue.service is an instance (".blue"), not the template.
+        self.unit("worker.socket", {"Triggers": "worker@.service"})
+        names = "worker@.blue.service worker-alias@.blue.service"
+        for n in names.split():
+            self.units[n] = {"LoadState": "loaded", "Names": names}
+        self.save()
+        for n in names.split():
+            self.assertEqual(self.starters(n), ([("worker.socket", "Triggers", "worker@.service")], []), n)
+        # An instance file with such a name is queried as itself, and one
+        # named in a dependency is followed.
+        self.unit("worker@.green.service", {"Wants": "poll.service"})
+        self.unit("fan.target", {"Wants": "worker@.red.service"})
+        self.units["worker@.red.service"] = {"LoadState": "loaded", "OnFailure": "poll.service"}
+        self.save()
+        self.assertEqual(self.starters(), ([("worker@.green.service", "Wants", "poll.service"),
+                                            ("worker@.red.service", "OnFailure", "poll.service")], []))
+
+    def test_unit_name_parts(self):
+        p = self.co.unit_parts
+        self.assertEqual(p("poll.service"), ("poll", None, ".service"))
+        self.assertEqual(p("worker@.service"), ("worker", "", ".service"))
+        self.assertEqual(p("worker@.blue.service"), ("worker", ".blue", ".service"))
+        self.assertEqual(p("failure-handler@worker@blue.service"), ("failure-handler", "worker@blue", ".service"))
+        for bad in ("poll", ".service", "@x.service", "a/b.service", None, 7):
+            self.assertIsNone(p(bad), bad)
+        self.assertEqual(self.co.template_of("worker@.blue.service"), "worker@.service")
+        self.assertIsNone(self.co.template_of("worker@.service"))
+        self.assertTrue(self.co.is_template("worker@.service"))
+        self.assertFalse(self.co.is_template("worker@.blue.service"))
+
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
         self.assertEqual(len(names), 3)
