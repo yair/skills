@@ -228,9 +228,10 @@ directory, link or query failed or a unit didn't load. Exit 2 means the
 check isn't finished. Then the cases it can't answer:
 
 - dependencies a template builds from its instance name: `unit-starters`
-  asks about each template (`NAME@.service`) through a stand-in instance,
-  `NAME@closeout-probe.service`, which gets the template's file, drop-ins
-  and links, but a `%i` in a dependency resolves to the stand-in's name.
+  asks about each template (`NAME@.service`) through a stand-in instance
+  with a new random name each run (`NAME@closeout-probe-…`), which gets
+  the template's file, drop-ins and links, but a `%i` in a dependency
+  resolves to the stand-in's name.
   Read the templates' `%i` dependencies by hand, and treat any instance
   you can't rule out as able to start the unit;
 - D-Bus activation: a `SystemdService=` naming it in

@@ -58,6 +58,7 @@ class UnitStarters(Base):
         os.environ["FAKE_SYSTEMCTL"] = self.map
         # Owners of .wants/ directories exist (systemd ships them); anything
         # else unknown comes back not-found, which is a problem.
+        self.co.PROBE_INSTANCE = "closeout-probe"  # the checker picks a new one per run
         self.units = {"poll.service": {"LoadState": "loaded", "Names": "poll.service poll-alias.service"},
                       "default.target": {"LoadState": "loaded"}, "timers.target": {"LoadState": "loaded"}}
         self.save()
@@ -156,7 +157,30 @@ class UnitStarters(Base):
         self.units["worker@closeout-probe.service"] = {"LoadState": "masked", "FragmentPath": "/dev/null"}
         self.save()
         self.assertEqual(self.starters(), ([], ["worker@.service (any instance): LoadState=masked"]))
-        self.assertEqual(self.cli("poll.service").returncode, 2)
+        # Round 14: a drop-in for that exact instance, FragmentPath still the template.
+        override = os.path.join(self.user, "worker@closeout-probe.service.d", "override.conf")
+        self.units["worker@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.service"),
+            "DropInPaths": os.path.join(self.user, "worker@.service.d", "all.conf") + " " + override}
+        self.save()
+        self.assertEqual(self.starters(), ([], [f"worker@.service (any instance): the stand-in "
+                                                f"worker@closeout-probe.service has drop-ins of its own ({override})"]))
+        # A template-wide drop-in is the template's own configuration: fine.
+        self.units["worker@closeout-probe.service"]["DropInPaths"] = os.path.join(self.user, "worker@.service.d",
+                                                                                  "all.conf")
+        self.units["worker@closeout-probe.service"]["Wants"] = "poll.service"
+        self.save()
+        self.assertEqual(self.starters(), ([("worker@.service (any instance)", "Wants", "poll.service")], []))
+
+    def test_stand_in_name_is_new_on_every_run(self):
+        names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
+        self.assertEqual(len(names), 3)
+        for n in names:
+            self.assertRegex(n, r"^closeout-probe-[0-9a-f]{12}$")
+
+    def co_fresh(self):
+        from test_false_positives import load
+        return load()
 
     def test_instance_with_only_a_wants_directory_is_queried(self):
         # Round 11: worker@blue.target has no file, only worker@blue.target.wants/.

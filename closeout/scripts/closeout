@@ -2343,7 +2343,9 @@ UNIT_SUBDIRS = (".wants", ".requires", ".upholds", ".d")
 # one on demand: an instance with this name gets the template's file,
 # drop-ins and .wants/ links, so its dependencies stand for any instance's
 # (except names built from the instance itself, %i, which are by hand).
-PROBE_INSTANCE = "closeout-probe"
+# The name is new on every run, so no file, mask or drop-in can be made
+# for it; unit_starters still checks that nothing instance-specific loaded.
+PROBE_INSTANCE = "closeout-probe-" + uuid.uuid4().hex[:12]
 
 
 def unit_query(name):
@@ -2460,7 +2462,7 @@ def unit_starters(unit):
         targets.add(f"{base}@{rest[rest.rfind('.'):]}")
     starters = []
     for name, shown in sorted(unit_files_on_disk(problems).items()):
-        values, problem = systemctl_show(name, ("LoadState", "FragmentPath") + START_PROPS)
+        values, problem = systemctl_show(name, ("LoadState", "FragmentPath", "DropInPaths") + START_PROPS)
         if problem:
             problems.append(problem.replace(name, shown, 1))
             continue
@@ -2478,6 +2480,13 @@ def unit_starters(unit):
             if os.path.basename(values.get("FragmentPath", "")) != template:
                 problems.append(f"{shown}: the stand-in {name} loaded "
                                 f"{values.get('FragmentPath') or 'no file'}, not the template")
+                continue
+            # Drop-ins made for that exact instance would change its answer
+            # but not the other instances'.
+            own_dropins = [d for d in values.get("DropInPaths", "").split()
+                           if os.path.basename(os.path.dirname(d)) == name + ".d"]
+            if own_dropins:
+                problems.append(f"{shown}: the stand-in {name} has drop-ins of its own ({own_dropins[0]})")
                 continue
         if name in targets:
             continue
