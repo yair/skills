@@ -32,6 +32,8 @@ if unit == "FAIL":
     sys.exit(1)
 if unit == "SILENT":
     sys.exit(0)
+if unit.get("LoadState") == "loaded":
+    unit = {"NeedDaemonReload": "no", **unit}
 for p in props:
     if p in unit:
         print(f"{p}={unit[p]}")
@@ -245,6 +247,14 @@ class UnitStarters(Base):
         self.assertIsNone(self.co.template_of("worker@.service"))
         self.assertTrue(self.co.is_template("worker@.service"))
         self.assertFalse(self.co.is_template("worker@.blue.service"))
+
+    def test_stale_definition_is_a_problem(self):
+        # Round 26: starter.service was edited on disk to add Wants=poll.service,
+        # but systemd still holds the old definition.
+        self.unit("starter.service", {"Wants": "other.service", "NeedDaemonReload": "yes"})
+        self.assertEqual(self.starters(), ([], ["starter.service: NeedDaemonReload=yes "
+                                                "(systemd's definition is older than the files)"]))
+        self.assertEqual(self.cli("poll.service").returncode, 2)
 
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}

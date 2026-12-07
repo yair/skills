@@ -2530,7 +2530,8 @@ def unit_starters(unit):
     discovered = set()
     while queue:
         name, shown = queue.pop(0)
-        values, problem = systemctl_show(name, ("LoadState", "FragmentPath", "DropInPaths") + START_PROPS)
+        values, problem = systemctl_show(name, ("LoadState", "NeedDaemonReload", "FragmentPath", "DropInPaths")
+                                         + START_PROPS)
         if problem:
             problems.append(problem.replace(name, shown, 1))
             continue
@@ -2544,6 +2545,12 @@ def unit_starters(unit):
             # A masked stand-in may be a mask on that one instance, which says
             # nothing about the template's other instances: a gap too.
             problems.append(f"{shown}: LoadState={state or 'missing'}")
+            continue
+        if values.get("NeedDaemonReload") != "no":
+            # The files changed since systemd loaded them: its answer is the
+            # old definition, and the next reload brings in the new one.
+            problems.append(f"{shown}: NeedDaemonReload={values.get('NeedDaemonReload') or 'missing'} "
+                            "(systemd's definition is older than the files)")
             continue
         if template:
             # A stand-in for a template: systemd prefers a file of that exact
