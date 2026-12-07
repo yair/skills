@@ -246,23 +246,32 @@ check isn't finished. Then the cases it can't answer:
   under each `${XDG_DATA_DIRS:-/usr/local/share:/usr/share}` entry, and
   every `<servicedir>` in the bus configuration (`session.conf`,
   `session.d/` and `session-local.conf` under `/usr/share/dbus-1` and
-  `/etc/dbus-1`). Its `SystemdService=` names the unit the bus starts.
-  If the bus can't be reached, or an activatable name's descriptor can't
-  be found or read, ask;
-- a script or another unit's command that starts it by name
-  (`systemctl --user start`, `systemd-run`): `grep -RlF BASE` over the
-  unit directories that exist and the crontab, BASE being the unit's
-  name without its suffix and `@instance`.
+  `/etc/dbus-1`). It starts the unit if its `SystemdService=` names it,
+  or if its `Exec=` command does (`systemctl --user start UNIT`, a
+  script that does, or the matched file itself). If the bus can't be
+  reached, an activatable name's descriptor can't be found or read, or
+  you can't tell what its `Exec=` runs, ask;
+- a command that starts it by name (`systemctl --user start`,
+  `systemd-run`) wherever commands run on their own: `grep -RlF BASE`,
+  BASE being the unit's name without its suffix and `@instance`, over
+  the unit directories that exist, the crontab and `at` queue, the D-Bus
+  descriptors above, XDG autostart entries (`~/.config/autostart`,
+  `/etc/xdg/autostart`) and shell startup files (`~/.profile`,
+  `~/.bashrc`, `~/.bash_profile`, `~/.zshrc`, `/etc/profile.d`). The
+  same places count for a matched script that is run directly.
 
 A reference you can't resolve (a name a script builds when it runs, a
-generator) counts as one that can start it. Any error from these
-commands means the check isn't finished.
+generator, a command whose effect you can't tell), or anything else
+that runs commands on its own that you haven't ruled out, counts as one
+that can start it. Any error from these commands means the check isn't
+finished.
 
 Each unit you find this way is checked the same way, in turn. A unit in
 `/etc/systemd/user` can run in every user's manager: check it in yours,
 and treat it as active unless you can rule out the others. For a
-script, find what runs it: a crontab line, an `at` job, or a unit that
-names it (and then that unit, as above). Only when none of these can
+script, find what runs it in the same places (a crontab line, an `at`
+job, a unit, a D-Bus `Exec=`, an autostart entry, a shell startup file),
+and check a unit that runs it as above. Only when none of these can
 start it, or the file is plain documentation, can it not post: ack it
 yourself and give that evidence (the commands and what they showed)
 under **Wake-ups kept** in the debrief, marked "inactive". If you
