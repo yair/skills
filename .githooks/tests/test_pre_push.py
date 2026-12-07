@@ -123,6 +123,31 @@ class PrePush(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.remote_main(), self.head)
 
+    def test_a_push_from_a_linked_worktree_is_checked_like_any_other(self):
+        # AGENTS.md has agents push from their worktree. Git then exports
+        # GIT_DIR (the worktree's) to the hook, and the dossier lookup in the
+        # other repository must not follow it (found on first use, task
+        # 5e424826).
+        wt = os.path.join(self.tmp, "wt")
+        git("worktree", "add", "-q", wt, "work", cwd=self.clone, env=self.env, check=False)
+        if not os.path.isdir(wt):  # `work` is checked out in the clone: detach the clone first
+            git("checkout", "-q", "--detach", cwd=self.clone, env=self.env)
+            git("worktree", "add", "-q", wt, "work", cwd=self.clone, env=self.env)
+        env = dict(self.env, CLAUDECODE="1", LANDED_CHANGE=CHANGE[:8])
+        p = git("push", "origin", "work:main", cwd=wt, env=env, check=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.remote_main(), self.head)
+
+    def test_a_worktree_push_of_an_unreviewed_commit_is_still_refused(self):
+        git("checkout", "-q", "--detach", cwd=self.clone, env=self.env)
+        wt = os.path.join(self.tmp, "wt")
+        git("worktree", "add", "-q", wt, "work", cwd=self.clone, env=self.env)
+        with open(os.path.join(wt, "f"), "a") as f:
+            f.write("more\n")
+        git("commit", "-q", "-am", "unreviewed", cwd=wt, env=self.env)
+        env = dict(self.env, CLAUDECODE="1", LANDED_CHANGE=CHANGE[:8])
+        self.assertRefused(git("push", "origin", "work:main", cwd=wt, env=env, check=False), "is not the head")
+
     def test_codex_sessions_are_agents_too(self):
         env = dict(self.env, CODEX_THREAD_ID="x")
         p = git("push", "origin", "work:main", cwd=self.clone, env=env, check=False)

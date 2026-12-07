@@ -34,9 +34,14 @@ def refuse(why):
     sys.exit(1)
 
 
-def run(cmd, cwd=None):
+def run(cmd, cwd=None, outside=False):
+    """Run CMD. With OUTSIDE, drop git's GIT_* variables first: git exports
+    GIT_DIR (and more) to a hook, at least when the push runs from a linked
+    worktree, and a `git -C <other repository>` would then still read the
+    repository being pushed."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} if outside else None
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60,
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=60,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return 127, ""
@@ -44,7 +49,7 @@ def run(cmd, cwd=None):
 
 
 def engine(*args):
-    rc, out = run(["engine", *args])
+    rc, out = run(["engine", *args], outside=True)
     if rc != 0:
         return None
     try:
@@ -70,11 +75,11 @@ def reviewed_heads(change):
     path = os.path.expanduser(str((info or {}).get("path") or "")) if isinstance(info, dict) else ""
     if not path or not os.path.isdir(path):
         refuse(f"the checkout of {repo}, which holds the dossier, is not on this host")
-    rc, names = run(["git", "-C", path, "ls-tree", "--name-only", base, "docs/reviews/"])
+    rc, names = run(["git", "-C", path, "ls-tree", "--name-only", base, "docs/reviews/"], outside=True)
     dossiers = [n for n in names.splitlines() if n.endswith("-" + task8)] if rc == 0 else []
     heads = set()
     for d in dossiers:
-        rc, text = run(["git", "-C", path, "show", f"{base}:{d}/manifest.json"])
+        rc, text = run(["git", "-C", path, "show", f"{base}:{d}/manifest.json"], outside=True)
         try:
             manifest = json.loads(text) if rc == 0 else None
         except json.JSONDecodeError:
@@ -110,6 +115,8 @@ def main():
         if local_sha not in heads:
             refuse(f"{local_sha[:12]} is not the head the change's dossier reviewed")
         if remote_sha != ZERO:
+            # This one is about the repository being pushed, so git's own
+            # environment stays.
             rc, _ = run(["git", "merge-base", "--is-ancestor", remote_sha, local_sha])
             if rc != 0:
                 refuse("not a fast-forward of main; rebase and get the result reviewed")
