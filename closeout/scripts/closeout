@@ -2343,9 +2343,10 @@ START_PROPS = ("Wants", "Requires", "BindsTo", "Upholds", "OnSuccess", "OnFailur
 def systemctl_show(name, props):
     """(properties, problem) from `systemctl --user show`, which loads a unit
     from disk without starting it. Any failure is a problem, never empty."""
-    cmd = ["systemctl", "--user", "show", name]
+    cmd = ["systemctl", "--user", "show"]
     for p in props:
         cmd += ["-p", p]
+    cmd += ["--", name]  # a unit name may begin with a dash
     rc, out, err = run(cmd, timeout=20)
     if rc != 0:
         return None, f"{name}: systemctl --user show failed (rc {rc}: {clean_text(err.strip(), 120)})"

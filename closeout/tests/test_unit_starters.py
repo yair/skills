@@ -23,7 +23,9 @@ FAKE_SYSTEMCTL = '''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 assert a[:2] == ["--user", "show"], a
-name, props = a[2], [a[i + 1] for i in range(3, len(a), 2) if a[i] == "-p"]
+# The real systemctl would read a dash-leading name before "--" as options.
+assert a[-2] == "--", a
+name, props = a[-1], [a[i + 1] for i in range(2, len(a) - 2, 2) if a[i] == "-p"]
 with open(os.environ["FAKE_SYSTEMCTL"]) as f:
     units = json.load(f)
 unit = units.get(name, {"LoadState": "not-found"})
@@ -277,6 +279,19 @@ class UnitStarters(Base):
         self.assertEqual(self.starters(), ([], ["starter.service: NeedDaemonReload=yes "
                                                 "(systemd's definition is older than the files)"]))
         self.assertEqual(self.cli("poll.service").returncode, 2)
+
+    def test_unit_name_beginning_with_a_dash(self):
+        # Round 29: -starter.service must reach systemctl as a name, not options.
+        self.unit("-starter.service", {"Wants": "poll.service"})
+        self.assertEqual(self.starters(), ([("-starter.service", "Wants", "poll.service")], []))
+        r = self.cli("poll.service")
+        self.assertEqual((r.returncode, r.stdout), (1, "-starter.service: Wants=poll.service\n"))
+        # Asking about one takes "--" on the closeout command line too.
+        self.units["-starter.service"]["Wants"] = ""
+        self.units["-poll.service"] = {"LoadState": "loaded"}
+        self.unit("kick.timer", {"Triggers": "-poll.service"})
+        r = self.cli("--", "-poll.service")
+        self.assertEqual((r.returncode, r.stdout), (1, "kick.timer: Triggers=-poll.service\n"))
 
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
