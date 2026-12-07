@@ -161,7 +161,7 @@ class UnitStarters(Base):
         os.symlink(os.path.join(self.tmp.name, "gone.service"), os.path.join(self.user, "gone.service"))
         starters, problems = self.starters()
         self.assertEqual(len(problems), 1)
-        self.assertIn("gone.service: broken link or unreadable", problems[0])
+        self.assertIn("gone.service: broken link", problems[0])
 
     def test_unreadable_directory_is_a_problem(self):
         sub = os.path.join(self.user, "locked.wants")
@@ -175,6 +175,40 @@ class UnitStarters(Base):
             os.chmod(sub, 0o755)
         self.assertEqual(len(problems), 1)
         self.assertIn("locked.wants", problems[0])
+
+    def test_listed_directory_behind_a_locked_parent_is_a_problem(self):
+        parent = os.path.join(self.tmp.name, "locked-parent")
+        inner = os.path.join(parent, "systemd", "user")
+        os.makedirs(inner)
+        with open(os.path.join(inner, "poll.timer"), "w") as f:
+            f.write("[Timer]\n")
+        with open(self.paths, "a") as f:
+            f.write(inner + "\n")
+        os.chmod(parent, 0)
+        try:
+            if os.access(parent, os.X_OK):
+                self.skipTest("running as root")
+            starters, problems = self.starters()
+        finally:
+            os.chmod(parent, 0o755)
+        self.assertEqual(starters, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn(inner, problems[0])
+
+    def test_link_into_a_locked_directory_is_a_problem(self):
+        parent = os.path.join(self.tmp.name, "locked")
+        os.makedirs(os.path.join(parent, "inner"))
+        for name in ("default.target.wants", "starter.service"):  # a linked directory and a linked file
+            os.symlink(os.path.join(parent, "inner", name), os.path.join(self.user, name))
+        os.chmod(parent, 0)
+        try:
+            if os.access(parent, os.X_OK):
+                self.skipTest("running as root")
+            problems = self.starters()[1]
+        finally:
+            os.chmod(parent, 0o755)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("Permission denied" in p for p in problems), problems)
 
     def test_unit_paths_failure_is_a_problem(self):
         open(os.environ["FAKE_UNIT_PATHS_FAIL"], "w").close()

@@ -2334,10 +2334,18 @@ def unit_files_on_disk(problems):
         problems.append(f"{e.filename}: {e.strerror or e}")
 
     for top in dirs:
-        if not os.path.lexists(top):
+        # Only a path that doesn't exist is skipped (most of systemd's list
+        # usually doesn't). os.path.lexists/isdir would also say False on a
+        # permission error and hide the directory.
+        try:
+            os.stat(top)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            problems.append(f"{top}: {e.strerror or e}")
             continue
         if not os.path.isdir(top):
-            problems.append(f"{top}: listed by systemd but not a readable directory")
+            problems.append(f"{top}: listed by systemd but not a directory")
             continue
         for root, subdirs, files in os.walk(top, onerror=walk_error, followlinks=True):
             real = os.path.realpath(root)
@@ -2347,11 +2355,24 @@ def unit_files_on_disk(problems):
             seen.add(real)
             subdirs[:] = [d for d in subdirs if not d.endswith(".d")]
             for f in files:
-                if not f.endswith(UNIT_SUFFIXES) or "@." in f:
-                    continue  # templates have no dependencies until an instance exists
                 path = os.path.join(root, f)
-                if not os.path.exists(path) or not os.access(path, os.R_OK):
-                    problems.append(f"{path}: broken link or unreadable")
+                unit_file = f.endswith(UNIT_SUFFIXES) and "@." not in f  # templates: by hand
+                # os.walk files an entry it can't stat (such as a link into a
+                # directory it may not enter) as a file; stat it again so that
+                # case is a problem, not a skipped name.
+                try:
+                    st = os.stat(path)
+                except FileNotFoundError:
+                    if unit_file:
+                        problems.append(f"{path}: broken link")
+                    continue
+                except OSError as e:
+                    problems.append(f"{path}: {e.strerror or e}")
+                    continue
+                if not unit_file:
+                    continue
+                if not os.access(path, os.R_OK) or os.path.isdir(path):
+                    problems.append(f"{path}: unreadable")
                     continue
                 names.add(f)
     return names
