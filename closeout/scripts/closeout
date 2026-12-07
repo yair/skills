@@ -21,6 +21,7 @@ import os
 import re
 import shlex
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -2315,6 +2316,26 @@ def systemctl_show(name, props):
     return values, None
 
 
+def broken_link_on(path, problems):
+    """For a path that doesn't resolve: the first component of it that is a
+    link to nowhere (so the directory is hidden, not absent), or None when
+    a component is simply missing. A component that can't be examined is
+    a problem, reported here, and returned as such."""
+    parts = os.path.abspath(path).split(os.sep)
+    for i in range(2, len(parts) + 1):
+        prefix = os.sep.join(parts[:i]) or os.sep
+        try:
+            st = os.lstat(prefix)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as e:
+            problems.append(f"{prefix}: {e.strerror or e}")
+            return None
+        if stat.S_ISLNK(st.st_mode) and not os.path.exists(prefix):
+            return prefix
+    return None
+
+
 def unit_files_on_disk(problems):
     """Names of the non-template unit files in every user-unit directory
     systemd lists that exists, links followed (systemd loads a linked file
@@ -2340,6 +2361,9 @@ def unit_files_on_disk(problems):
         try:
             os.stat(top)
         except (FileNotFoundError, NotADirectoryError):
+            broken = broken_link_on(top, problems)
+            if broken:
+                problems.append(f"{top}: broken link at {broken}")
             continue
         except OSError as e:
             problems.append(f"{top}: {e.strerror or e}")
@@ -2362,9 +2386,8 @@ def unit_files_on_disk(problems):
                 # case is a problem, not a skipped name.
                 try:
                     st = os.stat(path)
-                except FileNotFoundError:
-                    if unit_file:
-                        problems.append(f"{path}: broken link")
+                except FileNotFoundError:  # listed, so it exists: a link to nowhere
+                    problems.append(f"{path}: broken link")
                     continue
                 except OSError as e:
                     problems.append(f"{path}: {e.strerror or e}")

@@ -163,6 +163,29 @@ class UnitStarters(Base):
         self.assertEqual(len(problems), 1)
         self.assertIn("gone.service: broken link", problems[0])
 
+    def test_broken_directory_links_are_problems(self):
+        gone = os.path.join(self.tmp.name, "gone")
+        os.symlink(os.path.join(gone, "wants"), os.path.join(self.user, "default.target.wants"))
+        root = os.path.join(self.tmp.name, "listed-root")
+        os.symlink(os.path.join(gone, "root"), root)  # a listed directory that is a link to nowhere
+        with open(self.paths, "a") as f:
+            f.write(root + "\n")
+        starters, problems = self.starters()
+        self.assertEqual(starters, [])
+        self.assertIn(f"{root}: broken link at {root}", problems)
+        self.assertTrue(any("default.target.wants" in p for p in problems), problems)
+        self.units["poll.service"] = {"LoadState": "loaded"}
+        self.save()
+        self.assertEqual(self.cli("poll.service").returncode, 2)
+
+    def test_broken_link_higher_up_a_listed_path_is_a_problem(self):
+        config = os.path.join(self.tmp.name, "home2", ".config")
+        os.makedirs(os.path.dirname(config))
+        os.symlink(os.path.join(self.tmp.name, "nowhere"), config)
+        with open(self.paths, "a") as f:
+            f.write(os.path.join(config, "systemd", "user") + "\n")
+        self.assertEqual(self.starters(), ([], [f"{config}/systemd/user: broken link at {config}"]))
+
     def test_unreadable_directory_is_a_problem(self):
         sub = os.path.join(self.user, "locked.wants")
         os.makedirs(sub)
