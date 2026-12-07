@@ -236,9 +236,19 @@ check isn't finished. Then the cases it can't answer:
   when one could name the unit for some instance (a socket's
   per-connection instance, one a script starts), it reports that as
   `unchecked:` rather than guess;
-- D-Bus activation: a `SystemdService=` naming it in
-  `~/.local/share/dbus-1/services`, `/usr/local/share/dbus-1/services` or
-  `/usr/share/dbus-1/services` (`grep -RlF` in those that exist);
+- D-Bus activation: ask the session bus which names it can start
+  (`busctl --user list --activatable`); that list is the authority, not
+  any set of directories. For each activatable name other than
+  `org.freedesktop.DBus`, find the descriptor that defines it (a
+  `.service` file whose `Name=` is that name) among the bus's activation
+  directories: `$XDG_RUNTIME_DIR/dbus-1/services`,
+  `${XDG_DATA_HOME:-~/.local/share}/dbus-1/services`, `dbus-1/services`
+  under each `${XDG_DATA_DIRS:-/usr/local/share:/usr/share}` entry, and
+  every `<servicedir>` in the bus configuration (`session.conf`,
+  `session.d/` and `session-local.conf` under `/usr/share/dbus-1` and
+  `/etc/dbus-1`). Its `SystemdService=` names the unit the bus starts.
+  If the bus can't be reached, or an activatable name's descriptor can't
+  be found or read, ask;
 - a script or another unit's command that starts it by name
   (`systemctl --user start`, `systemd-run`): `grep -RlF BASE` over the
   unit directories that exist and the crontab, BASE being the unit's
