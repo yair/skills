@@ -172,6 +172,21 @@ class UnitStarters(Base):
         self.save()
         self.assertEqual(self.starters(), ([("worker@.service (any instance)", "Wants", "poll.service")], []))
 
+    def test_template_alias_stand_in_loads_the_canonical_template(self):
+        # Round 20: worker-alias@.service links to worker@.service; its
+        # stand-in loads worker@.service, which is the template, so it counts.
+        self.unit("worker@.service")
+        os.symlink(os.path.join(self.user, "worker@.service"), os.path.join(self.user, "worker-alias@.service"))
+        for base in ("worker", "worker-alias"):
+            self.units[f"{base}@closeout-probe.service"] = {
+                "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.service"),
+                "Wants": "other.service"}
+        self.save()
+        self.assertEqual(self.starters(), ([], []))
+        self.units["worker-alias@closeout-probe.service"]["Wants"] = "poll.service"
+        self.save()
+        self.assertEqual(self.starters()[0], [("worker-alias@.service (any instance)", "Wants", "poll.service")])
+
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
         self.assertEqual(len(names), 3)

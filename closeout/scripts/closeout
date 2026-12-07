@@ -2517,8 +2517,9 @@ def unit_starters(unit):
             continue
         if template:
             # A stand-in for a template: systemd prefers a file of that exact
-            # instance name if one exists, so make sure it loaded the template.
-            if os.path.basename(values.get("FragmentPath", "")) != template:
+            # instance name if one exists, so make sure it loaded a template
+            # file (NAME@.suffix), which an alias may name differently.
+            if "@." not in os.path.basename(values.get("FragmentPath", "")):
                 problems.append(f"{shown}: the stand-in {name} loaded "
                                 f"{values.get('FragmentPath') or 'no file'}, not the template")
                 continue
