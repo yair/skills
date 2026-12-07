@@ -2339,26 +2339,44 @@ def broken_link_on(path, problems):
 # The subdirectories of a unit directory that systemd reads (links in the
 # first three, drop-ins in the last). Nothing else, and nothing deeper.
 UNIT_SUBDIRS = (".wants", ".requires", ".upholds", ".d")
+# systemd won't show a bare template (name@.service), but it instantiates
+# one on demand: an instance with this name gets the template's file,
+# drop-ins and .wants/ links, so its dependencies stand for any instance's
+# (except names built from the instance itself, %i, which are by hand).
+PROBE_INSTANCE = "closeout-probe"
+
+
+def unit_query(name):
+    """(name to give `systemctl show`, name to report) for a unit file or
+    directory owner name, or None when it isn't a unit name."""
+    if not name.endswith(UNIT_SUFFIXES) or "/" in name:
+        return None
+    if "@." in name:
+        return name.replace("@.", f"@{PROBE_INSTANCE}.", 1), f"{name} (any instance)"
+    return name, name
 
 
 def unit_files_on_disk(problems):
-    """Names of the non-template unit files systemd can load from the user
-    unit directories it lists (`systemd-analyze --user unit-paths`): each
-    directory's own files, and the links in its .wants/, .requires/ and
-    .upholds/ directories. Links are followed, since systemd loads a linked
-    file from its target. Drop-in (.d/) directories are read too, for
-    errors only; systemd applies them itself in `show`. Each listed
-    directory evaluated on its own, at that fixed depth, so no walk, no
-    loops. Every directory, entry or link that can't be read is a problem."""
+    """{query name: report name} for every unit systemd can load from the
+    user unit directories it lists (`systemd-analyze --user unit-paths`):
+    each directory's own files; the links in its .wants/, .requires/ and
+    .upholds/ directories; and the unit owning each of those and each
+    drop-in (.d/) directory, which may have no file of its own (an instance
+    such as worker@blue.target with only worker@blue.target.wants/).
+    Templates go in as a probe instance. Links are followed, since systemd
+    loads a linked file from its target; drop-in files are read for errors
+    only, as systemd applies them itself in `show`. Each listed directory
+    is read on its own at that fixed depth: no walk, no loops. Every
+    directory, entry or link that can't be read is a problem."""
     if not have("systemd-analyze"):
         problems.append("systemd-analyze not found")
-        return set()
+        return {}
     rc, out, err = run(["systemd-analyze", "--user", "unit-paths"], timeout=10)
     dirs = [x.strip() for x in out.splitlines() if x.strip().startswith("/")]
     if rc != 0 or not dirs:
         problems.append(f"systemd-analyze --user unit-paths failed (rc {rc})")
-        return set()
-    names = set()
+        return {}
+    names = {}
 
     def entries(directory):
         """[(name, path, stat)] of a directory, links followed; problems for
@@ -2379,13 +2397,18 @@ def unit_files_on_disk(problems):
                 problems.append(f"{path}: {e.strerror or e}")
         return out
 
+    def add(name):
+        q = unit_query(name)
+        if q:
+            names.setdefault(*q)
+
     def take(f, path, st):
-        if not f.endswith(UNIT_SUFFIXES) or "@." in f:  # templates: by hand
+        if unit_query(f) is None:
             return
         if stat.S_ISDIR(st.st_mode) or not os.access(path, os.R_OK):
             problems.append(f"{path}: unreadable")
             return
-        names.add(f)
+        add(f)
 
     for top in dirs:
         # Only a path that doesn't exist is skipped (most of systemd's list
@@ -2406,6 +2429,7 @@ def unit_files_on_disk(problems):
             continue
         for f, path, st in entries(top):
             if stat.S_ISDIR(st.st_mode) and f.endswith(UNIT_SUBDIRS):
+                add(f[:f.rindex(".")])  # the owning unit, file or not
                 for g, sub, sst in entries(path):
                     if not f.endswith(".d"):
                         take(g, sub, sst)
@@ -2435,21 +2459,21 @@ def unit_starters(unit):
     if at and not rest.startswith("."):
         targets.add(f"{base}@{rest[rest.rfind('.'):]}")
     starters = []
-    for name in sorted(unit_files_on_disk(problems)):
+    for name, shown in sorted(unit_files_on_disk(problems).items()):
         values, problem = systemctl_show(name, ("LoadState",) + START_PROPS)
         if problem:
-            problems.append(problem)
+            problems.append(problem.replace(name, shown, 1))
             continue
         if values.get("LoadState") == "masked":  # linked to /dev/null: starts nothing
             continue
         if values.get("LoadState") != "loaded":
-            problems.append(f"{name}: LoadState={values.get('LoadState') or 'missing'}")
+            problems.append(f"{shown}: LoadState={values.get('LoadState') or 'missing'}")
             continue
         if name in targets:
             continue
         for prop in START_PROPS:
             for hit in sorted(targets & set(values.get(prop, "").split())):
-                starters.append((name, prop, hit))
+                starters.append((shown, prop, hit))
     return starters, problems
 
 
@@ -2470,8 +2494,8 @@ def cmd_unit_starters(args):
             print(f"unchecked: {p}")
         if not starters and not problems:
             print(f"no unit file on disk can start {unit}")
-        print("by hand: templates (NAME@.service), D-Bus SystemdService=, scripts and crontab lines "
-              "that start it by name", file=sys.stderr)
+        print("by hand: dependencies a template builds from its instance name (%i), D-Bus "
+              "SystemdService=, scripts and crontab lines that start it by name", file=sys.stderr)
     return 2 if problems else 1 if starters else 0
 
 

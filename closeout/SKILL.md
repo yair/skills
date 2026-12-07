@@ -210,9 +210,11 @@ every unit file on disk too:
 closeout unit-starters UNIT
 ```
 
-It runs `systemctl --user show` on every unit file in the directories
-`systemd-analyze --user unit-paths` lists (links followed, since systemd
-loads a linked file from its target). That loads each unit without
+It runs `systemctl --user show` on every unit in the directories
+`systemd-analyze --user unit-paths` lists: their files, the links in
+their `.wants/`, `.requires/` and `.upholds/` directories, and the unit
+owning each such directory or drop-in directory, file or not (links
+followed, since systemd loads a linked file from its target). That loads each unit without
 starting it and gives the dependencies that start another unit,
 `Wants=`, `Requires=`, `BindsTo=`, `Upholds=`, `OnSuccess=`,
 `OnFailure=` and `Triggers=` (a timer's, socket's or path unit's), as
@@ -225,9 +227,12 @@ none can; and exits 2, with an `unchecked:` line for each gap, when any
 directory, link or query failed or a unit didn't load. Exit 2 means the
 check isn't finished. Then the cases it can't answer:
 
-- template files (`NAME@.service`) have no dependencies until they have
-  an instance. Read them by hand, and treat any instance you can't rule
-  out as able to start the unit;
+- dependencies a template builds from its instance name: `unit-starters`
+  asks about each template (`NAME@.service`) through a stand-in instance,
+  `NAME@closeout-probe.service`, which gets the template's file, drop-ins
+  and links, but a `%i` in a dependency resolves to the stand-in's name.
+  Read the templates' `%i` dependencies by hand, and treat any instance
+  you can't rule out as able to start the unit;
 - D-Bus activation: a `SystemdService=` naming it in
   `~/.local/share/dbus-1/services`, `/usr/local/share/dbus-1/services` or
   `/usr/share/dbus-1/services` (`grep -RlF` in those that exist);

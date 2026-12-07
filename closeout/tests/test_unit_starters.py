@@ -56,7 +56,10 @@ class UnitStarters(Base):
         os.environ["FAKE_UNIT_PATHS_FAIL"] = os.path.join(self.tmp.name, "analyze-fails")
         self.map = os.path.join(self.tmp.name, "systemctl.json")
         os.environ["FAKE_SYSTEMCTL"] = self.map
-        self.units = {"poll.service": {"LoadState": "loaded", "Names": "poll.service poll-alias.service"}}
+        # Owners of .wants/ directories exist (systemd ships them); anything
+        # else unknown comes back not-found, which is a problem.
+        self.units = {"poll.service": {"LoadState": "loaded", "Names": "poll.service poll-alias.service"},
+                      "default.target": {"LoadState": "loaded"}, "timers.target": {"LoadState": "loaded"}}
         self.save()
 
     def save(self):
@@ -102,9 +105,8 @@ class UnitStarters(Base):
         r = self.cli("poll.service")
         self.assertEqual((r.returncode, r.stdout), (0, "no unit file on disk can start poll.service\n"))
 
-    def test_templates_drop_ins_and_other_files_are_not_queried(self):
+    def test_drop_ins_and_other_files_are_not_queried(self):
         self.unit("poll.service")
-        self.unit("failure-handler@.service")  # not in the map: a query would be not-found
         self.unit("poll.service.d/override.conf")
         self.unit("README")
         self.unit("timers.target.wants/poll.timer", {"Triggers": "poll.service"})
@@ -125,6 +127,33 @@ class UnitStarters(Base):
         self.units["starter.service"] = {"LoadState": "loaded", "Wants": "poll.service"}
         self.save()
         self.assertEqual(self.starters(), ([("starter.service", "Wants", "poll.service")], []))
+
+    def test_templates_are_queried_through_a_probe_instance(self):
+        # systemd won't show worker@.service, but an instance of it carries the
+        # template's file, drop-ins and .wants/ links.
+        self.unit("worker@.service")
+        self.unit("worker@.service.d/more.conf")
+        self.units["worker@closeout-probe.service"] = {"LoadState": "loaded", "OnFailure": "poll.service"}
+        self.save()
+        self.assertEqual(self.starters(), ([("worker@.service (any instance)", "OnFailure", "poll.service")], []))
+
+    def test_instance_with_only_a_wants_directory_is_queried(self):
+        # Round 11: worker@blue.target has no file, only worker@blue.target.wants/.
+        self.unit("worker@.target")
+        self.units["worker@closeout-probe.target"] = {"LoadState": "loaded"}
+        os.makedirs(os.path.join(self.user, "worker@blue.target.wants"))
+        os.symlink(os.path.join(self.user, "poll.service"),
+                   os.path.join(self.user, "worker@blue.target.wants", "poll.service"))
+        self.unit("poll.service")
+        self.units["worker@blue.target"] = {"LoadState": "loaded", "Wants": "poll.service"}
+        self.save()
+        self.assertEqual(self.starters(), ([("worker@blue.target", "Wants", "poll.service")], []))
+
+    def test_owner_of_a_drop_in_directory_is_queried(self):
+        self.unit("ghost.service.d/start-poll.conf")  # no ghost.service file here
+        self.units["ghost.service"] = {"LoadState": "loaded", "Wants": "poll.service"}
+        self.save()
+        self.assertEqual(self.starters(), ([("ghost.service", "Wants", "poll.service")], []))
 
     def test_masked_units_start_nothing(self):
         os.symlink("/dev/null", os.path.join(self.user, "old.service"))
@@ -313,7 +342,7 @@ class UnitStarters(Base):
     def test_exit_codes_and_no_files_written(self):
         r = self.cli("poll.service")
         self.assertEqual((r.returncode, r.stdout), (0, "no unit file on disk can start poll.service\n"))
-        self.assertIn("by hand: templates", r.stderr)
+        self.assertIn("by hand: dependencies a template builds from its instance name", r.stderr)
         self.unit("poll.timer", {"Triggers": "poll.service"})
         before = sorted(os.listdir(self.tmp.name))
         r = self.cli("poll.service")
