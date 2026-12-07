@@ -393,6 +393,17 @@ class UnitStarters(Base):
         self.assertEqual(len(problems), 2, problems)
         self.assertTrue(all("Permission denied" in p for p in problems), problems)
 
+    def test_file_where_a_directory_should_be_is_a_problem(self):
+        probe = os.path.join(self.tmp.name, "probe")
+        open(probe, "w").close()
+        with open(self.paths, "a") as f:
+            f.write(os.path.join(probe, "user") + "\n")
+        starters, problems = self.starters()
+        self.assertEqual(starters, [])
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith(os.path.join(probe, "user") + ": Not a directory"), problems)
+        self.assertEqual(self.cli("poll.service").returncode, 2)
+
     def test_unit_paths_failure_is_a_problem(self):
         open(os.environ["FAKE_UNIT_PATHS_FAIL"], "w").close()
         self.assertEqual(self.starters(), ([], ["systemd-analyze --user unit-paths failed (rc 1)"]))

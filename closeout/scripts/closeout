@@ -2326,9 +2326,9 @@ def broken_link_on(path, problems):
         prefix = os.sep.join(parts[:i]) or os.sep
         try:
             st = os.lstat(prefix)
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             return None
-        except OSError as e:
+        except OSError as e:  # NotADirectoryError included: a file where a directory should be
             problems.append(f"{prefix}: {e.strerror or e}")
             return None
         if stat.S_ISLNK(st.st_mode) and not os.path.exists(prefix):
@@ -2417,10 +2417,11 @@ def unit_files_on_disk(problems):
     for top in dirs:
         # Only a path that doesn't exist is skipped (most of systemd's list
         # usually doesn't). os.path.lexists/isdir would also say False on a
-        # permission error and hide the directory.
+        # permission error, or a file where a directory should be, and hide
+        # the directory.
         try:
             st = os.stat(top)
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:  # NotADirectoryError (a file on the path) is a problem below
             broken = broken_link_on(top, problems)
             if broken:
                 problems.append(f"{top}: broken link at {broken}")
