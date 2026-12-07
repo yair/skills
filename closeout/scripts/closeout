@@ -445,12 +445,24 @@ def t3_threads():
                 "join orchestration_v2_projection_provider_threads p using(thread_id) "
                 "where t.deleted_at is null").fetchall()
             for tid, title, payload, status, ppayload in rows:
+                # The provider row maps the session to its thread. A thread
+                # payload that can't be read keeps the mapping, so the wake
+                # checks still run and fail closed on it (unchecked:prwatches).
                 try:
-                    tp, pp = json.loads(payload or "{}"), json.loads(ppayload or "{}")
-                except json.JSONDecodeError:
+                    pp = json.loads(ppayload or "{}")
+                except (json.JSONDecodeError, TypeError):
                     continue
-                native = (pp.get("nativeThreadRef") or {}).get("nativeId")
-                if native and native != tid:
+                try:
+                    tp = json.loads(payload or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    tp = {}
+                if not isinstance(pp, dict):
+                    continue
+                if not isinstance(tp, dict):
+                    tp = {}
+                ref = pp.get("nativeThreadRef")
+                native = ref.get("nativeId") if isinstance(ref, dict) else None
+                if isinstance(native, str) and native and native != tid:
                     out[native] = _thread_info(tid, title, status, tp)
             return out
         rows = con.execute(
@@ -509,6 +521,16 @@ class Item:
 
 # Levels that keep a session open until fixed or acked.
 ASKABLE = ("FAIL", "AUTO", "FOREIGN", "WAKE")
+# Keys whose ids have no fixed width: one full key can be a prefix of
+# another (prwatch:o/r#12 of prwatch:o/r#123), so an ack must be the whole
+# key or a glob.
+EXACT_ACK_KINDS = ("prwatch:",)
+
+
+def ack_matches(key, ack):
+    if key == ack or fnmatch.fnmatch(key, ack):
+        return True
+    return key.startswith(ack) and not key.startswith(EXACT_ACK_KINDS)
 
 
 class Report:
@@ -518,7 +540,7 @@ class Report:
 
     def add(self, level, area, key, text, action=""):
         it = Item(level, area, key, text, action)
-        if level in ASKABLE and any(fnmatch.fnmatch(key, a) or key.startswith(a) for a in self.acks):
+        if level in ASKABLE and any(ack_matches(key, a) for a in self.acks):
             it.acked = True
         self.items.append(it)
         return it
@@ -1789,9 +1811,11 @@ def pr_watches(rep, con, tid):
         try:
             thread = json.loads(payload or "{}")
         except (json.JSONDecodeError, TypeError):
-            unchecked(rep, "prwatches", "T3 thread row is not JSON", "list_thread_pull_requests")
+            thread = None
+        if not isinstance(thread, dict):
+            unchecked(rep, "prwatches", "T3 thread row is not a JSON object", "list_thread_pull_requests")
             continue
-        links = thread.get("pullRequests") if isinstance(thread, dict) else None
+        links = thread.get("pullRequests")
         if links is None:
             continue
         if not isinstance(links, list):

@@ -314,14 +314,31 @@ class Wakeups(Base):
         self.assertEqual(self.keys(self.wake(["unchecked:prwatches"])), [])
 
     def test_thread_row_that_is_not_json_fails_closed(self):
-        self.sql("update orchestration_v2_projection_threads set payload_json='{oops' where thread_id=?", THREAD)
-        con = sqlite3.connect(f"file:{self.t3}?mode=ro", uri=True)
-        rep = self.co.Report([])
-        try:
-            self.co._check_wakeups(rep, con, THREAD)
-        finally:
-            con.close()
-        self.assertEqual(self.keys(rep), ["unchecked:prwatches"])
+        # Through the normal path: the provider row still maps the session
+        # to its thread, so the checks run and fail closed on the payload.
+        for bad in ("{oops", "[1, 2]", "null"):
+            self.sql("update orchestration_v2_projection_threads set payload_json=? where thread_id=?", bad, THREAD)
+            self.assertEqual(self.co.t3_threads()[SESSION]["thread"], THREAD, bad)
+            self.assertEqual(self.keys(self.wake()), ["unchecked:prwatches"], bad)
+
+    def test_odd_provider_rows_are_skipped_without_crashing(self):
+        for bad in ("{oops", "[1]", json.dumps({"nativeThreadRef": "x"}),
+                    json.dumps({"nativeThreadRef": {"nativeId": ["not", "a", "string"]}})):
+            self.sql("update orchestration_v2_projection_provider_threads set payload_json=? where thread_id=?",
+                     bad, THREAD)
+            self.assertNotIn(SESSION, self.co.t3_threads(), bad)
+
+    def test_ack_of_one_pr_watch_never_covers_another(self):
+        self.set_pull_requests([{"repository": "yair/skills", "number": n, "watch": {}} for n in (12, 123)]
+                               + [{"repository": "yair/skills-extra", "number": 12, "watch": {}}])
+        both = ["prwatch:yair/skills#12", "prwatch:yair/skills#123", "prwatch:yair/skills-extra#12"]
+        self.assertEqual(self.keys(self.wake()), both)
+        self.assertEqual(self.keys(self.wake(["prwatch:yair/skills#12"])),
+                         ["prwatch:yair/skills#123", "prwatch:yair/skills-extra#12"])
+        self.assertEqual(self.keys(self.wake(["prwatch:yair/skills"])), both)  # a bare prefix acks nothing
+        self.assertEqual(self.keys(self.wake(["prwatch:yair/skills#*"])), ["prwatch:yair/skills-extra#12"])
+        # Other kinds keep their prefix acks.
+        self.assertTrue(self.co.ack_matches("follow:317c5f90-aaaa", "follow:317c5f90"))
 
     def test_thread_table_unreadable_fails_closed(self):
         con = sqlite3.connect(":memory:")

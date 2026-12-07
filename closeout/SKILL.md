@@ -202,13 +202,28 @@ it is enabled (`systemctl --user is-enabled UNIT`):
 - a dependency: another unit that wants, requires or binds it,
   `systemctl --user list-dependencies --reverse UNIT`.
 
-A unit in `/etc/systemd/user` can run in every user's manager: check it
-in yours, and treat it as active unless you can rule out the others. For
-a script, find what runs it: a crontab line, an `at` job, or a
-unit that names it (and then that unit, as above). Only when none of
-these can start it, or the file is plain documentation, can it not
-post: ack it yourself and give that evidence (the commands and what
-they showed) under **Wake-ups kept** in the debrief, marked "inactive".
+Those commands see only the units the manager has loaded. A unit that
+isn't loaded yet can still start this one later, so also search every
+directory `systemd-analyze --user unit-paths` lists, drop-in directories
+(`*.d/`) included:
+
+- a `.timer`, `.socket` or `.path` file with the unit's own name, or its
+  template's (`NAME@`): these activate it without naming it;
+- any unit file or drop-in that names it (`grep -rlF UNIT DIRS`), such
+  as `Wants=`, `Requires=`, `BindsTo=`, `Upholds=`, `OnSuccess=`,
+  `OnFailure=` or a timer's `Unit=`;
+- a link named after it in a `*.wants/`, `*.requires/` or `*.upholds/`
+  directory (`find DIRS -name UNIT`).
+
+Each unit you find this way is checked the same way, in turn. A unit in
+`/etc/systemd/user` can run in every user's manager: check it in yours,
+and treat it as active unless you can rule out the others. For a
+script, find what runs it: a crontab line, an `at` job, or a unit that
+names it (and then that unit, as above). Only when none of these can
+start it, or the file is plain documentation, can it not post: ack it
+yourself and give that evidence (the commands and what they showed)
+under **Wake-ups kept** in the debrief, marked "inactive". If you
+couldn't finish any of these checks, it is not shown inactive: ask.
 Ending or editing it is still the user's call. Ask the user about every
 sender that is active, or that you couldn't settle either way, and say
 what you found in the question.
@@ -261,7 +276,9 @@ Act on each answer, then run the checker again. Ack each wake-up the user
 keeps, by the key `--json` shows (`follow:ID`, `schedule:ID`,
 `prwatch:OWNER/REPO#NUMBER` (12 hex digits instead when those fields are
 odd), `crontab:HASH`, `file:PATH:HASH`, `at:0000000007`, `unchecked:SOURCE`; an
-id prefix such as `follow:317c5f90` or a glob such as `follow:*` works),
+id prefix such as `follow:317c5f90` or a glob such as `follow:*` works,
+except that a `prwatch:` ack must be the whole key or a glob such as
+`prwatch:yair/skills#*`, since `#12` is a prefix of `#123`),
 and put it in the debrief. A file with several matching lines, such as two
 jobs in one `/etc/cron.d` file, gives one item per line. HASH is 12 hex
 digits of a sha256 over the line and the `NAME=value` assignments above
