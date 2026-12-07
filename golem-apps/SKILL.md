@@ -137,7 +137,7 @@ Engine task for genius `golem-admin` if you're a genius. Give:
 | image | `ghcr.io/david/smokelog` | the repository only, no tag |
 | port | 8080 | inside the container |
 | health path | `/healthz` | |
-| persistent `/data`? | yes | survives deploys and restarts |
+| persistent `/data`? | yes | survives deploys and restarts; backed up nightly |
 | memory | 128m | up to 1g |
 | maintainers | `david`, `zeresh` | each needs a key (section 3) |
 | database? | yes | its own PostgreSQL database (section 6) |
@@ -307,9 +307,14 @@ running release, the restored release would fail too.
   database, and any schema change. Make changes backwards-compatible, and take
   a `db-dump` first (section 6). Restores go through golem's admin
   (section 6).
-- **`/data` is not backed up yet** (planned). Until it is, keep anything you
-  can't afford to lose in the database, which bakkies dumps nightly, or export
-  it through your app.
+- **`/data` is backed up nightly**, at about 01:00, as files. Your app is
+  paused for a moment while it is copied, so a database file in it is copied
+  whole. Restoring it is not self-service: ask golem's admin, naming the app,
+  the night, and whether the app should be stopped meanwhile. For durable or
+  relational data, or more than one writer, use the app's PostgreSQL database
+  (section 6). Both are backed up once a night, so a restore can lose up to a
+  day of writes; if that is too much, say so when you ask for the app, as it
+  needs more frequent backups.
 - **`db-check` fails:** the database may not be provisioned yet, or the app has
   never been deployed (its network carries the database path). Deploy once,
   then retry. If it still fails, ask golem's admin.
