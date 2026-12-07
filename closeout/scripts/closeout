@@ -410,6 +410,17 @@ def t3_home():
     return os.environ.get("T3CODE_HOME") or os.path.join(HOME, ".t3")
 
 
+def t3_text(raw):
+    """SQLite text as str, or, when it isn't UTF-8, as the raw bytes. The
+    default factory raises inside fetchall() and loses every row of the
+    query; bytes reach each row's own JSON parsing, which fails on them as
+    unreadable (UnicodeDecodeError is a ValueError) and fails closed."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return bytes(raw)
+
+
 def t3_connect():
     """(read-only connection, 2 or 1) to T3's database, or (None, None).
     T3 0.1.x keeps it in userdata/statev2.sqlite (v2 projections); older T3
@@ -418,9 +429,11 @@ def t3_connect():
         path = os.path.join(t3_home(), "userdata", name)
         if os.path.exists(path):
             try:
-                return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2), version
+                con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
             except sqlite3.Error:
                 return None, None
+            con.text_factory = t3_text
+            return con, version
     return None, None
 
 

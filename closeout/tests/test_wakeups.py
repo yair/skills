@@ -326,6 +326,21 @@ class Wakeups(Base):
             self.sql("insert into scheduled_tasks values (?,?,1,?,?,null,null)", f"odd-{n}", "odd", bad, THREAD)
         self.assertEqual(self.keys(self.wake()), ["schedule:odd-0", "schedule:odd-1", "schedule:odd-2"])
 
+    def test_text_that_is_not_utf8_fails_closed_per_row(self):
+        # Round 19: invalid UTF-8 stored as TEXT (not a BLOB) made the driver
+        # raise inside fetchall(), losing the whole query.
+        self.sql("update orchestration_v2_projection_threads set payload_json=CAST(X'FF7B7D' AS TEXT) "
+                 "where thread_id=?", THREAD)
+        self.assertEqual(self.co.t3_threads()[SESSION]["thread"], THREAD)
+        self.sql("insert into scheduled_tasks values ('odd-text','odd',1,CAST(X'FF7B7D' AS TEXT),?,null,null)",
+                 THREAD)
+        self.sql("insert into orchestration_v2_projection_subagents values "
+                 "('n9',?,'child-9',CAST(X'FF' AS TEXT),'t3',null)", THREAD)
+        self.assertEqual(self.keys(self.wake()), ["delegate:child-9", "schedule:odd-text", "unchecked:prwatches"])
+        self.sql("update orchestration_v2_projection_provider_threads set payload_json=CAST(X'FF7B7D' AS TEXT) "
+                 "where thread_id=?", THREAD)
+        self.assertNotIn(SESSION, self.co.t3_threads())  # the mapping itself is unreadable: no crash
+
     def test_odd_provider_rows_are_skipped_without_crashing(self):
         for bad in ("{oops", "[1]", b"\xff\xfe{}", json.dumps({"nativeThreadRef": "x"}),
                     json.dumps({"nativeThreadRef": {"nativeId": ["not", "a", "string"]}})):
