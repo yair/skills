@@ -2487,10 +2487,12 @@ def unit_starters(unit):
         problems.append(f"{unit}: LoadState={own.get('LoadState') or 'missing'}")
     targets = {unit} | set(own.get("Names", "").split())
     # An instance (name@inst.service) is started through its template too:
-    # an Accept=yes socket's Triggers= names the template.
-    base, at, rest = unit.partition("@")
-    if at and not rest.startswith("."):
-        targets.add(f"{base}@{rest[rest.rfind('.'):]}")
+    # an Accept=yes socket's Triggers= names the template. Under each of its
+    # names, so an alias instance also matches the canonical template.
+    for t in list(targets):
+        base, at, rest = t.partition("@")
+        if at and not rest.startswith(".") and "." in rest:
+            targets.add(f"{base}@{rest[rest.rfind('.'):]}")
     starters = []
     # The units on disk first; then every concrete instance (name@inst.*)
     # their resolved dependencies name, which may have no file or directory

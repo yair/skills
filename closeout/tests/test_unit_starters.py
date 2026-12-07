@@ -204,6 +204,17 @@ class UnitStarters(Base):
         # A unit no instance-built name can match is unaffected.
         self.assertEqual(self.starters(), ([], []))
 
+    def test_aliased_instance_matches_its_canonical_template(self):
+        # Round 24: worker-alias@blue.service is worker@blue.service; the
+        # socket triggers worker@.service.
+        self.unit("worker.socket", {"Triggers": "worker@.service"})
+        names = "worker@blue.service worker-alias@blue.service"
+        for n in ("worker@blue.service", "worker-alias@blue.service"):
+            self.units[n] = {"LoadState": "loaded", "Names": names}
+        self.save()
+        for n in ("worker@blue.service", "worker-alias@blue.service"):
+            self.assertEqual(self.starters(n), ([("worker.socket", "Triggers", "worker@.service")], []), n)
+
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
         self.assertEqual(len(names), 3)
