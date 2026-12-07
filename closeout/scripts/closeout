@@ -2339,8 +2339,8 @@ def broken_link_on(path, problems):
 def unit_files_on_disk(problems):
     """Names of the non-template unit files in every user-unit directory
     systemd lists that exists, links followed (systemd loads a linked file
-    from its target), drop-in directories skipped. Each directory or link
-    that can't be read is a problem."""
+    from its target). Each directory, drop-in directory or link that can't
+    be read is a problem."""
     if not have("systemd-analyze"):
         problems.append("systemd-analyze not found")
         return set()
@@ -2377,10 +2377,17 @@ def unit_files_on_disk(problems):
                 subdirs[:] = []
                 continue
             seen.add(real)
-            subdirs[:] = [d for d in subdirs if not d.endswith(".d")]
+            # Drop-in directories (*.d) are walked too, though their .conf
+            # files are never queried (systemd applies them in `show`): an
+            # error reading one is still a gap.
+            # systemd loads unit files from the directory itself and links
+            # from its *.wants/, *.requires/ and *.upholds/ directories, and
+            # nothing deeper: a file anywhere else is never loaded.
+            loaded_here = root == top or os.path.dirname(root) == top and \
+                root.endswith((".wants", ".requires", ".upholds"))
             for f in files:
                 path = os.path.join(root, f)
-                unit_file = f.endswith(UNIT_SUFFIXES) and "@." not in f  # templates: by hand
+                unit_file = loaded_here and f.endswith(UNIT_SUFFIXES) and "@." not in f  # templates: by hand
                 # os.walk files an entry it can't stat (such as a link into a
                 # directory it may not enter) as a file; stat it again so that
                 # case is a problem, not a skipped name.
@@ -2416,11 +2423,18 @@ def unit_starters(unit):
     if own.get("LoadState") not in ("loaded", "not-found", "masked"):
         problems.append(f"{unit}: LoadState={own.get('LoadState') or 'missing'}")
     targets = {unit} | set(own.get("Names", "").split())
+    # An instance (name@inst.service) is started through its template too:
+    # an Accept=yes socket's Triggers= names the template.
+    base, at, rest = unit.partition("@")
+    if at and not rest.startswith("."):
+        targets.add(f"{base}@{rest[rest.rfind('.'):]}")
     starters = []
     for name in sorted(unit_files_on_disk(problems)):
         values, problem = systemctl_show(name, ("LoadState",) + START_PROPS)
         if problem:
             problems.append(problem)
+            continue
+        if values.get("LoadState") == "masked":  # linked to /dev/null: starts nothing
             continue
         if values.get("LoadState") != "loaded":
             problems.append(f"{name}: LoadState={values.get('LoadState') or 'missing'}")

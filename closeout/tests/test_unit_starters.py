@@ -111,6 +111,27 @@ class UnitStarters(Base):
         starters, problems = self.starters()
         self.assertEqual((starters, problems), ([("poll.timer", "Triggers", "poll.service")], []))
 
+    def test_masked_units_start_nothing(self):
+        os.symlink("/dev/null", os.path.join(self.user, "old.service"))
+        self.units["old.service"] = {"LoadState": "masked", "Wants": "poll.service"}
+        self.save()
+        self.assertEqual(self.starters(), ([], []))
+
+    def test_files_systemd_never_loads_are_not_queried(self):
+        # Deeper than the directory and its .wants/.requires/.upholds: not in
+        # the map, so a query would come back not-found and be a problem.
+        self.unit("backup/old.service")
+        self.unit("default.target.wants/nested/deep.service")
+        self.unit("default.target.wants/poll.timer", {"Triggers": "poll.service"})
+        self.assertEqual(self.starters(), ([("poll.timer", "Triggers", "poll.service")], []))
+
+    def test_instance_is_started_through_its_template(self):
+        self.unit("echo.socket", {"Triggers": "echo@.service"})
+        self.units["echo@1-2.service"] = {"LoadState": "loaded", "Names": "echo@1-2.service"}
+        self.save()
+        self.assertEqual(self.starters("echo@1-2.service"), ([("echo.socket", "Triggers", "echo@.service")], []))
+        self.assertEqual(self.starters("echo.service"), ([], []))  # not an instance
+
     def test_linked_unit_files_are_followed(self):
         outside = os.path.join(self.tmp.name, "elsewhere")
         os.makedirs(outside)
@@ -185,6 +206,25 @@ class UnitStarters(Base):
         with open(self.paths, "a") as f:
             f.write(os.path.join(config, "systemd", "user") + "\n")
         self.assertEqual(self.starters(), ([], [f"{config}/systemd/user: broken link at {config}"]))
+
+    def test_unreadable_drop_in_directory_is_a_problem(self):
+        self.unit("starter.service", {"Wants": "other.service"})
+        dropins = os.path.join(self.user, "starter.service.d")
+        os.makedirs(dropins)
+        with open(os.path.join(dropins, "more.conf"), "w") as f:
+            f.write("[Unit]\nWants=poll.service\n")
+        os.chmod(dropins, 0)
+        try:
+            if os.access(dropins, os.R_OK):
+                self.skipTest("running as root")
+            starters, problems = self.starters()
+            rc = self.cli("poll.service").returncode
+        finally:
+            os.chmod(dropins, 0o755)
+        self.assertEqual(starters, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("starter.service.d", problems[0])
+        self.assertEqual(rc, 2)
 
     def test_unreadable_directory_is_a_problem(self):
         sub = os.path.join(self.user, "locked.wants")
