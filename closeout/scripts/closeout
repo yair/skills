@@ -449,13 +449,15 @@ def t3_threads():
                 # The provider row maps the session to its thread. A thread
                 # payload that can't be read keeps the mapping, so the wake
                 # checks still run and fail closed on it (unchecked:prwatches).
+                # ValueError covers JSONDecodeError and UnicodeDecodeError (a
+                # BLOB that isn't UTF-8).
                 try:
                     pp = json.loads(ppayload or "{}")
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, TypeError):
                     continue
                 try:
                     tp = json.loads(payload or "{}")
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, TypeError):
                     tp = {}
                 if not isinstance(pp, dict):
                     continue
@@ -481,9 +483,10 @@ def t3_threads():
         keys = {psid, ptid}
         try:
             c = json.loads(cursor or "{}")
+        except (ValueError, TypeError):
+            c = None
+        if isinstance(c, dict):
             keys |= {c.get("resume"), c.get("threadId"), c.get("sessionId")}
-        except json.JSONDecodeError:
-            pass
         info = {"thread": tid, "title": title, "status": status, "settled": bool(settled),
                 "snoozed_until": None, "archived": bool(archived)}
         for k in keys:
@@ -1811,7 +1814,7 @@ def pr_watches(rep, con, tid):
     for (payload,) in rows:
         try:  # an empty or NULL payload is unreadable too, not "no watches"
             thread = json.loads(payload)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError):  # UnicodeDecodeError too
             thread = None
         if not isinstance(thread, dict):
             unchecked(rep, "prwatches", "T3 thread row is not a JSON object", "list_thread_pull_requests")
@@ -1847,9 +1850,11 @@ def _check_wakeups(rep, con, tid):
     own = str(uuid.uuid5(T3_INBOX_NAMESPACE, tid))
     inboxes = [own]
     for task, title, enabled, sched_json, next_run, last_run in rows:
-        try:
+        try:  # unreadable: {} counts as a wake-up (pending_schedule), failing closed
             sched = json.loads(sched_json or "{}")
-        except json.JSONDecodeError:
+        except (ValueError, TypeError):
+            sched = {}
+        if not isinstance(sched, dict):
             sched = {}
         if task == own and sched.get("type") == "webhook":
             continue
@@ -2433,7 +2438,12 @@ def unit_files_on_disk(problems):
             problems.append(f"{top}: listed by systemd but not a directory")
             continue
         for f, path, st in entries(top):
-            if stat.S_ISDIR(st.st_mode) and f.endswith(UNIT_SUBDIRS):
+            if f.endswith(UNIT_SUBDIRS):
+                if not stat.S_ISDIR(st.st_mode):
+                    # systemd expects a directory under this name; what it
+                    # makes of anything else isn't for us to guess.
+                    problems.append(f"{path}: not a directory")
+                    continue
                 add(f[:f.rindex(".")])  # the owning unit, file or not
                 for g, sub, sst in entries(path):
                     if not f.endswith(".d"):

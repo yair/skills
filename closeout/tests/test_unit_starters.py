@@ -404,6 +404,19 @@ class UnitStarters(Base):
         self.assertTrue(problems[0].startswith(os.path.join(probe, "user") + ": Not a directory"), problems)
         self.assertEqual(self.cli("poll.service").returncode, 2)
 
+    def test_dependency_directory_name_that_is_a_file_is_a_problem(self):
+        self.unit("starter.service", {"Wants": "other.service"})
+        target = os.path.join(self.tmp.name, "plain-file")
+        with open(target, "w") as f:
+            f.write("[Unit]\nWants=poll.service\n")
+        os.symlink(target, os.path.join(self.user, "starter.service.d"))  # a link to a regular file
+        open(os.path.join(self.user, "default.target.wants"), "w").close()  # a plain file
+        starters, problems = self.starters()
+        self.assertEqual(starters, [])
+        self.assertEqual(sorted(problems), [f"{self.user}/default.target.wants: not a directory",
+                                            f"{self.user}/starter.service.d: not a directory"])
+        self.assertEqual(self.cli("poll.service").returncode, 2)
+
     def test_unit_paths_failure_is_a_problem(self):
         open(os.environ["FAKE_UNIT_PATHS_FAIL"], "w").close()
         self.assertEqual(self.starters(), ([], ["systemd-analyze --user unit-paths failed (rc 1)"]))

@@ -316,13 +316,18 @@ class Wakeups(Base):
     def test_thread_row_that_is_not_json_fails_closed(self):
         # Through the normal path: the provider row still maps the session
         # to its thread, so the checks run and fail closed on the payload.
-        for bad in ("{oops", "[1, 2]", "null", "", None):
+        for bad in ("{oops", "[1, 2]", "null", "", None, b"\xff\xfe{}"):  # the last: a BLOB that isn't UTF-8
             self.sql("update orchestration_v2_projection_threads set payload_json=? where thread_id=?", bad, THREAD)
             self.assertEqual(self.co.t3_threads()[SESSION]["thread"], THREAD, bad)
             self.assertEqual(self.keys(self.wake()), ["unchecked:prwatches"], bad)
 
+    def test_unreadable_schedule_counts_as_a_wakeup(self):
+        for n, bad in enumerate((b"\xff\xfe{}", "[1]", "{oops")):
+            self.sql("insert into scheduled_tasks values (?,?,1,?,?,null,null)", f"odd-{n}", "odd", bad, THREAD)
+        self.assertEqual(self.keys(self.wake()), ["schedule:odd-0", "schedule:odd-1", "schedule:odd-2"])
+
     def test_odd_provider_rows_are_skipped_without_crashing(self):
-        for bad in ("{oops", "[1]", json.dumps({"nativeThreadRef": "x"}),
+        for bad in ("{oops", "[1]", b"\xff\xfe{}", json.dumps({"nativeThreadRef": "x"}),
                     json.dumps({"nativeThreadRef": {"nativeId": ["not", "a", "string"]}})):
             self.sql("update orchestration_v2_projection_provider_threads set payload_json=? where thread_id=?",
                      bad, THREAD)
