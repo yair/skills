@@ -2617,8 +2617,14 @@ def unit_starters(unit):
         for prop in START_PROPS:
             deps = values.get(prop, "").split()
             if name not in targets:
-                for hit in sorted(targets & set(deps)):
-                    starters.append((shown, prop, hit))
+                hits = targets & set(deps)
+                if is_template(unit):
+                    # Asked about a template: starting any instance of it
+                    # (or of an alias of it) counts.
+                    hits |= {d for d in deps if template_of(d) in targets}
+                for hit in sorted(hits):
+                    # A name built from a stand-in's instance stands for any.
+                    starters.append((shown, prop, hit.replace(PROBE_INSTANCE, "*")))
             if template:
                 # A dependency carrying the stand-in's (unique) instance name
                 # was built from the instance (%i, %I, %n, %N, ...): for some

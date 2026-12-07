@@ -315,6 +315,25 @@ class UnitStarters(Base):
         r = self.cli("worker@.service")
         self.assertEqual(r.returncode, 1)
         self.assertIn("worker.socket: Triggers=worker@.service", r.stdout)
+        # Round 31: a dependency on a concrete instance starts the template too.
+        self.unit("group.target", {"Wants": "worker@blue.service worker-alias@green.service other@x.service"})
+        self.units["worker@blue.service"] = {"LoadState": "loaded",
+                                             "FragmentPath": os.path.join(self.user, "worker@.service")}
+        self.units["worker-alias@green.service"] = {"LoadState": "loaded",
+                                                    "FragmentPath": os.path.join(self.user, "worker@.service")}
+        self.save()
+        starters = self.starters("worker@.service")[0]
+        self.assertIn(("group.target", "Wants", "worker@blue.service"), starters)
+        self.assertIn(("group.target", "Wants", "worker-alias@green.service"), starters)
+        self.assertNotIn(("group.target", "Wants", "other@x.service"), starters)
+        # Another template whose instances each start an instance of this one.
+        self.unit("feeder@.service")
+        self.units["feeder@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "feeder@.service"),
+            "Wants": "worker@closeout-probe.service"}
+        self.save()
+        self.assertIn(("feeder@.service (any instance)", "Wants", "worker@*.service"),
+                      self.starters("worker@.service")[0])
 
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
