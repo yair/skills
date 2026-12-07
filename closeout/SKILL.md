@@ -203,41 +203,46 @@ it is enabled (`systemctl --user is-enabled UNIT`):
   `systemctl --user list-dependencies --reverse UNIT`.
 
 Those commands see only the units the manager has loaded. A unit that
-isn't loaded yet can still start this one later, so also search the
-files. DIRS is every directory `systemd-analyze --user unit-paths` lists
-that exists (most of the list usually doesn't), drop-ins (`*.d/`)
-included. systemd follows a linked unit file to its target, even one
-outside DIRS, so every search follows links. BASE is the unit's name
-without its suffix and without any `@instance` (`backup` for
-`backup.service`, `failure-handler` for `failure-handler@backup.service`).
-Search for BASE, not only the full name, because systemd builds names
-from specifiers: `OnFailure=failure-handler@%N.service` starts
-`failure-handler@backup.service` without spelling it out.
+isn't loaded yet can still start this one later, so ask systemd about
+every unit file on disk too. Don't grep the files for dependencies:
+systemd's syntax has whitespace around `=`, continuation lines,
+drop-ins, aliases and specifiers (`OnFailure=%p-handler.service`), and
+only its own parser gets all of them right. `systemctl --user show`
+loads a unit from disk to answer, without starting it, and prints its
+dependencies as systemd resolves them. DIRS is every directory
+`systemd-analyze --user unit-paths` lists that exists (most of the list
+usually doesn't):
 
-- every file in DIRS that mentions BASE, read through links
-  (`grep -RlF BASE DIRS`; capital `R`, since `-r` skips linked files).
-  That finds a `.timer`, `.socket` or `.path` of the same name (it
-  activates the unit without naming it), and a `Wants=`, `Requires=`,
-  `BindsTo=`, `Upholds=`, `OnSuccess=`, `OnFailure=` or a timer's
-  `Unit=` that names it, specifiers included;
-- every dependency that uses a specifier, whatever it spells
-  (`grep -RE '^(Wants|Requires|Requisite|BindsTo|PartOf|Upholds|OnSuccess|OnFailure|Unit|Also)=.*%' DIRS`):
-  `OnFailure=%p-handler.service` in `backup.service` starts
-  `backup-handler.service`. Expand each for the unit it sits in;
-- every file or link named after it (`find -L DIRS -name 'BASE*'`), such
-  as a link in a `*.wants/`, `*.requires/` or `*.upholds/` directory;
-- its aliases: each `Alias=` in its own `[Install]` section, searched
-  the same way, and links that point at it under another name
-  (`find DIRS -lname '*BASE*'`);
+```
+for u in $(find -L DIRS -type f -name '*.*' ! -name '*@.*' ! -path '*.d/*' -printf '%f\n' | sort -u); do
+  systemctl --user show "$u" -p LoadState -p Wants -p Requires -p Requisite -p BindsTo \
+    -p PartOf -p Upholds -p OnSuccess -p OnFailure -p Triggers | sed "s|^|$u: |"
+done > units.txt
+grep -F UNIT units.txt | grep -v "^UNIT: "        # what can start it
+grep ': LoadState=' units.txt | grep -v '=loaded$'  # what systemd couldn't load
+```
+
+Every line the first grep prints names a unit that can start this one
+(`Triggers=` is a timer, socket or path unit). A unit the second grep
+prints couldn't be read, so the check isn't finished. Then the cases
+`show` can't answer:
+
+- its other names: `systemctl --user show UNIT -p Names` lists its
+  aliases; run the loop for each;
+- template files (`NAME@.service`) have no dependencies until they have
+  an instance. Read them by hand, and treat any instance you can't rule
+  out as able to start the unit;
 - D-Bus activation: a `SystemdService=` naming it in
   `~/.local/share/dbus-1/services`, `/usr/local/share/dbus-1/services` or
-  `/usr/share/dbus-1/services` (`grep -RlF BASE` in those that exist).
+  `/usr/share/dbus-1/services` (`grep -RlF` in those that exist);
+- a script or another unit's command that starts it by name
+  (`systemctl --user start`, `systemd-run`): `grep -RlF BASE DIRS`, BASE
+  being the unit's name without its suffix and `@instance`, and the
+  crontab.
 
-Read each hit: a reference that can resolve to this unit counts. A
-reference you can't resolve (a specifier you can't expand, a generator,
-a name a script builds when it runs) counts as one that can start it. A
-link whose target you can't read, or any error from these commands,
-means the check isn't finished.
+A reference you can't resolve (a name a script builds when it runs, a
+generator) counts as one that can start it. Any error from these
+commands means the check isn't finished.
 
 Each unit you find this way is checked the same way, in turn. A unit in
 `/etc/systemd/user` can run in every user's manager: check it in yours,
