@@ -1606,16 +1606,31 @@ def system_sender_roots():
     return tuple(x for x in env.split(":") if x) if env is not None else SYSTEM_SENDER_ROOTS
 
 
+def manager_unit_path():
+    """The running user manager's load path as a list, read as a structured
+    D-Bus array so a directory with a space stays whole, or None when it
+    can't be read."""
+    if not have("busctl"):
+        return None
+    rc, out, _ = run(["busctl", "--user", "--json=short", "get-property", "org.freedesktop.systemd1",
+                      "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "UnitPath"], timeout=10)
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(out).get("data")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+        return None
+    return [x for x in data if x.startswith("/")]
+
+
 def systemd_user_unit_paths():
     """systemd's user-unit directories: the running manager's own load path
-    (`systemctl --user show -p UnitPath`, which needs the user bus) and
+    (its UnitPath, which needs the user bus) and
     `systemd-analyze --user unit-paths` (which doesn't), each when
     available. The caller adds the per-user directories as a fallback."""
-    paths = []
-    if have("systemctl"):
-        rc, out, _ = run(["systemctl", "--user", "show", "-p", "UnitPath", "--value"], timeout=10)
-        if rc == 0:
-            paths += [x for x in out.split() if x.startswith("/")]
+    paths = list(manager_unit_path() or [])
     if have("systemd-analyze"):
         rc, out, _ = run(["systemd-analyze", "--user", "unit-paths"], timeout=10)
         if rc == 0:
@@ -2430,10 +2445,10 @@ def unit_files_on_disk(problems):
     # The running manager's own load path is the authority (UnitPath); the
     # analyzer's list, computed without asking the manager, is read as well,
     # in case they differ. Either one failing is a gap.
-    rc, out, err = run(["systemctl", "--user", "show", "-p", "UnitPath", "--value"], timeout=10)
-    dirs = [x for x in out.split() if x.startswith("/")]
-    if rc != 0 or not dirs:
-        problems.append(f"systemctl --user show -p UnitPath failed (rc {rc})")
+    dirs = manager_unit_path()
+    if not dirs:
+        problems.append("the user manager's UnitPath could not be read (busctl --user get-property "
+                        "org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager UnitPath)")
         return {}
     if not have("systemd-analyze"):
         problems.append("systemd-analyze not found")
@@ -2579,10 +2594,10 @@ def unit_starters(unit):
                 continue
             # Drop-ins made for that exact instance would change its answer
             # but not the other instances'.
-            own_dropins = [d for d in values.get("DropInPaths", "").split()
-                           if os.path.basename(os.path.dirname(d)) == name + ".d"]
-            if own_dropins:
-                problems.append(f"{shown}: the stand-in {name} has drop-ins of its own ({own_dropins[0]})")
+            # Matched in the raw value, not split on spaces, so a path with a
+            # space can't hide one.
+            if f"/{name}.d/" in values.get("DropInPaths", ""):
+                problems.append(f"{shown}: the stand-in {name} has drop-ins of its own")
                 continue
         for prop in START_PROPS:
             deps = values.get(prop, "").split()

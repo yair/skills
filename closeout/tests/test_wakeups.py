@@ -14,6 +14,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_false_positives import SCRIPT, Base, TASK_OPEN, load  # noqa: E402
+from test_unit_starters import FAKE_BUSCTL  # noqa: E402
 
 THREAD = "mcp:aaaaaaaa-1111-4222-8333-444444444444"
 OTHER_THREAD = "mcp:bbbbbbbb-1111-4222-8333-444444444444"
@@ -70,8 +71,7 @@ class Wakeups(Base):
         self.manager_paths = os.path.join(self.tmp.name, "manager-paths")
         os.environ["FAKE_MANAGER_PATHS"] = self.manager_paths
         for name, body in (("atq", "#!/bin/sh\nexit 0\n"), ("at", "#!/bin/sh\nexit 1\n"),
-                           ("systemctl", '#!/bin/sh\n[ "$*" = "--user show -p UnitPath --value" ] || exit 2\n'
-                                         '[ -f "$FAKE_MANAGER_PATHS" ] || exit 1\ncat "$FAKE_MANAGER_PATHS"\n'),
+                           ("busctl", FAKE_BUSCTL),
                            ("systemd-analyze", '#!/bin/sh\n[ "$1 $2" = "--user unit-paths" ] || exit 2\n'
                                                'cat "$FAKE_UNIT_PATHS"\n')):
             with open(os.path.join(bindir, name), "w") as f:
@@ -392,7 +392,7 @@ class Wakeups(Base):
     def test_manager_only_unit_directory_is_scanned(self):
         # unit-starters round 27, applied to the file scan: the running
         # manager may load from a directory the analyzer doesn't list.
-        units = os.path.join(self.tmp.name, "manager-only")
+        units = os.path.join(self.tmp.name, "manager only")  # a space in it
         os.makedirs(units)
         unit = os.path.join(units, "poll.service")
         with open(unit, "w") as f:

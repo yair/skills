@@ -23,13 +23,6 @@ FAKE_SYSTEMCTL = '''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 assert a[:2] == ["--user", "show"], a
-if a[2:] == ["-p", "UnitPath", "--value"]:  # the manager's load path
-    if os.path.exists(os.environ["FAKE_MANAGER_FAIL"]):
-        sys.exit(1)
-    paths = os.environ["FAKE_MANAGER_PATHS"]
-    with open(paths if os.path.exists(paths) else os.environ["FAKE_UNIT_PATHS"]) as f:
-        print(" ".join(f.read().split()))
-    sys.exit(0)
 name, props = a[2], [a[i + 1] for i in range(3, len(a), 2) if a[i] == "-p"]
 with open(os.environ["FAKE_SYSTEMCTL"]) as f:
     units = json.load(f)
@@ -47,11 +40,29 @@ for p in props:
 '''
 
 
+FAKE_BUSCTL = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+assert a == ["--user", "--json=short", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+             "org.freedesktop.systemd1.Manager", "UnitPath"], a
+if os.path.exists(os.environ.get("FAKE_MANAGER_FAIL", "/nonexistent")):
+    sys.exit(1)
+paths = os.environ["FAKE_MANAGER_PATHS"]
+if not os.path.exists(paths):
+    paths = os.environ.get("FAKE_MANAGER_DEFAULT", "")
+    if not paths:
+        sys.exit(1)
+with open(paths) as f:
+    data = [line.rstrip("\n") for line in f if line.strip()]
+print(json.dumps({"type": "as", "data": data}))
+'''
+
+
 class UnitStarters(Base):
     def setUp(self):
         super().setUp()
         bindir = os.path.join(self.tmp.name, "bin")
-        for name, body in (("systemd-analyze", FAKE_ANALYZE), ("systemctl", FAKE_SYSTEMCTL)):
+        for name, body in (("systemd-analyze", FAKE_ANALYZE), ("systemctl", FAKE_SYSTEMCTL), ("busctl", FAKE_BUSCTL)):
             with open(os.path.join(bindir, name), "w") as f:
                 f.write(body)
             os.chmod(os.path.join(bindir, name), 0o755)
@@ -63,8 +74,9 @@ class UnitStarters(Base):
             f.write(f"{self.user}\n{self.missing}\n")
         os.environ["FAKE_UNIT_PATHS"] = self.paths
         os.environ["FAKE_UNIT_PATHS_FAIL"] = os.path.join(self.tmp.name, "analyze-fails")
-        # The manager's UnitPath: the analyzer's list unless this file exists.
+        # The manager's UnitPath (busctl): the analyzer's list unless this file exists.
         os.environ["FAKE_MANAGER_PATHS"] = os.path.join(self.tmp.name, "manager-paths")
+        os.environ["FAKE_MANAGER_DEFAULT"] = self.paths
         os.environ["FAKE_MANAGER_FAIL"] = os.path.join(self.tmp.name, "manager-fails")
         self.map = os.path.join(self.tmp.name, "systemctl.json")
         os.environ["FAKE_SYSTEMCTL"] = self.map
@@ -173,10 +185,10 @@ class UnitStarters(Base):
         override = os.path.join(self.user, "worker@closeout-probe.service.d", "override.conf")
         self.units["worker@closeout-probe.service"] = {
             "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.service"),
-            "DropInPaths": os.path.join(self.user, "worker@.service.d", "all.conf") + " " + override}
+            "DropInPaths": "/odd dir/worker@.service.d/all.conf " + override}  # a space in a path, too
         self.save()
-        self.assertEqual(self.starters(), ([], [f"worker@.service (any instance): the stand-in "
-                                                f"worker@closeout-probe.service has drop-ins of its own ({override})"]))
+        self.assertEqual(self.starters(), ([], ["worker@.service (any instance): the stand-in "
+                                                "worker@closeout-probe.service has drop-ins of its own"]))
         # A template-wide drop-in is the template's own configuration: fine.
         self.units["worker@closeout-probe.service"]["DropInPaths"] = os.path.join(self.user, "worker@.service.d",
                                                                                   "all.conf")
@@ -537,17 +549,19 @@ class UnitStarters(Base):
     def test_manager_load_path_is_the_authority(self):
         # Round 27: the running manager loads from a directory the analyzer
         # doesn't list.
-        extra = os.path.join(self.tmp.name, "manager-only")
+        extra = os.path.join(self.tmp.name, "manager only")  # a space in it (round 28)
         os.makedirs(extra)
         with open(os.path.join(extra, "starter.service"), "w") as f:
             f.write("[Unit]\nWants=poll.service\n")
         self.units["starter.service"] = {"LoadState": "loaded", "Wants": "poll.service"}
         self.save()
         with open(os.environ["FAKE_MANAGER_PATHS"], "w") as f:
-            f.write(f"{self.user} {extra}\n")
+            f.write(f"{self.user}\n{extra}\n")
         self.assertEqual(self.starters(), ([("starter.service", "Wants", "poll.service")], []))
         open(os.environ["FAKE_MANAGER_FAIL"], "w").close()
-        self.assertEqual(self.starters(), ([], ["systemctl --user show -p UnitPath failed (rc 1)"]))
+        problems = self.starters()[1]
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("the user manager's UnitPath could not be read"), problems)
         self.assertEqual(self.cli("poll.service").returncode, 2)
 
     def test_unit_paths_failure_is_a_problem(self):
