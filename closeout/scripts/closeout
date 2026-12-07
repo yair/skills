@@ -2346,6 +2346,8 @@ UNIT_SUBDIRS = (".wants", ".requires", ".upholds", ".d")
 # The name is new on every run, so no file, mask or drop-in can be made
 # for it; unit_starters still checks that nothing instance-specific loaded.
 PROBE_INSTANCE = "closeout-probe-" + uuid.uuid4().hex[:12]
+# A bound on the queries one run makes; past it the answer is a gap.
+MAX_UNIT_QUERIES = 5000
 
 
 def unit_query(name):
@@ -2461,18 +2463,29 @@ def unit_starters(unit):
     if at and not rest.startswith("."):
         targets.add(f"{base}@{rest[rest.rfind('.'):]}")
     starters = []
-    for name, shown in sorted(unit_files_on_disk(problems).items()):
+    # The units on disk first; then every concrete instance (name@inst.*)
+    # their resolved dependencies name, which may have no file or directory
+    # of its own and whose dependencies depend on its instance name (%i,
+    # %N), until no new one turns up.
+    queue = sorted(unit_files_on_disk(problems).items())
+    queued = {name for name, _ in queue}
+    discovered = set()
+    while queue:
+        name, shown = queue.pop(0)
         values, problem = systemctl_show(name, ("LoadState", "FragmentPath", "DropInPaths") + START_PROPS)
         if problem:
             problems.append(problem.replace(name, shown, 1))
             continue
         template = shown.split(" ", 1)[0] if name != shown.split(" ", 1)[0] else None
-        if values.get("LoadState") == "masked" and not template:  # linked to /dev/null: starts nothing
+        state = values.get("LoadState")
+        if name in discovered and state == "not-found":  # no template: it can't load, let alone start
             continue
-        if values.get("LoadState") != "loaded":
+        if state == "masked" and not template:  # linked to /dev/null: starts nothing
+            continue
+        if state != "loaded":
             # A masked stand-in may be a mask on that one instance, which says
             # nothing about the template's other instances: a gap too.
-            problems.append(f"{shown}: LoadState={values.get('LoadState') or 'missing'}")
+            problems.append(f"{shown}: LoadState={state or 'missing'}")
             continue
         if template:
             # A stand-in for a template: systemd prefers a file of that exact
@@ -2488,11 +2501,22 @@ def unit_starters(unit):
             if own_dropins:
                 problems.append(f"{shown}: the stand-in {name} has drop-ins of its own ({own_dropins[0]})")
                 continue
-        if name in targets:
-            continue
         for prop in START_PROPS:
-            for hit in sorted(targets & set(values.get(prop, "").split())):
-                starters.append((shown, prop, hit))
+            deps = values.get(prop, "").split()
+            if name not in targets:
+                for hit in sorted(targets & set(deps)):
+                    starters.append((shown, prop, hit))
+            for dep in deps:
+                base, at, inst = dep.partition("@")
+                if at and inst and not inst.startswith(".") and PROBE_INSTANCE not in dep \
+                        and dep.endswith(UNIT_SUFFIXES) and dep not in queued:
+                    if len(queued) >= MAX_UNIT_QUERIES:
+                        problems.append(f"more than {MAX_UNIT_QUERIES} units to query: stopped")
+                        queue.clear()
+                        break
+                    queued.add(dep)
+                    discovered.add(dep)
+                    queue.append((dep, dep))
     return starters, problems
 
 
@@ -2513,7 +2537,7 @@ def cmd_unit_starters(args):
             print(f"unchecked: {p}")
         if not starters and not problems:
             print(f"no unit file on disk can start {unit}")
-        print("by hand: dependencies a template builds from its instance name (%i), D-Bus "
+        print("by hand: template instances only a script or a person starts by name, D-Bus "
               "SystemdService=, scripts and crontab lines that start it by name", file=sys.stderr)
     return 2 if problems else 1 if starters else 0
 

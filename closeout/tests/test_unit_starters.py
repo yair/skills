@@ -201,6 +201,35 @@ class UnitStarters(Base):
         self.save()
         self.assertEqual(self.starters(), ([("ghost.service", "Wants", "poll.service")], []))
 
+    def test_instances_named_only_in_dependencies_are_queried(self):
+        # Round 15: worker@blue.service has no file or directory; only
+        # start-workers.target names it. Its template's OnFailure=%N handler
+        # resolves to a name of its own, which the stand-in can't show.
+        self.unit("start-workers.target", {"Wants": "worker@blue.service missing@x.service"})
+        self.unit("worker@.service")
+        self.units["worker@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.service"),
+            "OnFailure": "failure-handler@worker@closeout-probe.service"}
+        self.units["worker@blue.service"] = {"LoadState": "loaded",
+                                             "OnFailure": "failure-handler@worker@blue.service",
+                                             "Wants": "worker@green.service"}
+        self.units["worker@green.service"] = {"LoadState": "loaded", "Triggers": "poll.service"}
+        self.save()
+        # missing@x.service has no template: not-found, so it starts nothing.
+        self.assertEqual(self.starters("failure-handler@worker@blue.service"),
+                         ([("worker@blue.service", "OnFailure", "failure-handler@worker@blue.service")], []))
+        # Discovered instances are followed in turn (worker@green from worker@blue).
+        self.assertEqual(self.starters(), ([("worker@green.service", "Triggers", "poll.service")], []))
+
+    def test_query_bound_is_a_problem(self):
+        self.co.MAX_UNIT_QUERIES = 3
+        self.unit("fan.target", {"Wants": " ".join(f"w@{i}.service" for i in range(10))})
+        for i in range(10):
+            self.units[f"w@{i}.service"] = {"LoadState": "loaded"}
+        self.save()
+        problems = self.starters()[1]
+        self.assertEqual(problems, ["more than 3 units to query: stopped"])
+
     def test_masked_units_start_nothing(self):
         os.symlink("/dev/null", os.path.join(self.user, "old.service"))
         self.units["old.service"] = {"LoadState": "masked", "Wants": "poll.service"}
@@ -388,7 +417,7 @@ class UnitStarters(Base):
     def test_exit_codes_and_no_files_written(self):
         r = self.cli("poll.service")
         self.assertEqual((r.returncode, r.stdout), (0, "no unit file on disk can start poll.service\n"))
-        self.assertIn("by hand: dependencies a template builds from its instance name", r.stderr)
+        self.assertIn("by hand: template instances only a script or a person starts by name", r.stderr)
         self.unit("poll.timer", {"Triggers": "poll.service"})
         before = sorted(os.listdir(self.tmp.name))
         r = self.cli("poll.service")

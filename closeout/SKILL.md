@@ -227,13 +227,15 @@ none can; and exits 2, with an `unchecked:` line for each gap, when any
 directory, link or query failed or a unit didn't load. Exit 2 means the
 check isn't finished. Then the cases it can't answer:
 
-- dependencies a template builds from its instance name: `unit-starters`
-  asks about each template (`NAME@.service`) through a stand-in instance
-  with a new random name each run (`NAME@closeout-probe-…`), which gets
-  the template's file, drop-ins and links, but a `%i` in a dependency
-  resolves to the stand-in's name.
-  Read the templates' `%i` dependencies by hand, and treat any instance
-  you can't rule out as able to start the unit;
+- instances no unit names: `unit-starters` asks about each template
+  (`NAME@.service`) through a stand-in instance with a new random name
+  each run (`NAME@closeout-probe-…`), which gets the template's file,
+  drop-ins and links, and it follows every concrete instance that a
+  resolved dependency names (`Wants=worker@blue.service`), since a `%i`
+  or `%N` dependency resolves differently per instance. An instance that
+  only a script or a person starts by name is yours to check by hand
+  (below): treat any such instance you can't rule out as able to start
+  the unit;
 - D-Bus activation: a `SystemdService=` naming it in
   `~/.local/share/dbus-1/services`, `/usr/local/share/dbus-1/services` or
   `/usr/share/dbus-1/services` (`grep -RlF` in those that exist);
