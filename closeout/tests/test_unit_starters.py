@@ -111,6 +111,21 @@ class UnitStarters(Base):
         starters, problems = self.starters()
         self.assertEqual((starters, problems), ([("poll.timer", "Triggers", "poll.service")], []))
 
+    def test_a_root_reached_first_through_another_roots_subdirectory_still_counts(self):
+        # Round 10: an earlier root's subdirectory links to a later root. Its
+        # files are not loaded there, but they are units in the later root.
+        later = os.path.join(self.tmp.name, "later-root")
+        os.makedirs(later)
+        with open(os.path.join(later, "starter.service"), "w") as f:
+            f.write("[Unit]\nWants=poll.service\n")
+        os.symlink(later, os.path.join(self.user, "aaa-link"))
+        os.symlink(later, os.path.join(self.user, "default.target.wants"))
+        with open(self.paths, "a") as f:
+            f.write(later + "\n")
+        self.units["starter.service"] = {"LoadState": "loaded", "Wants": "poll.service"}
+        self.save()
+        self.assertEqual(self.starters(), ([("starter.service", "Wants", "poll.service")], []))
+
     def test_masked_units_start_nothing(self):
         os.symlink("/dev/null", os.path.join(self.user, "old.service"))
         self.units["old.service"] = {"LoadState": "masked", "Wants": "poll.service"}
@@ -154,6 +169,7 @@ class UnitStarters(Base):
 
     def test_link_loop_ends(self):
         os.symlink(self.user, os.path.join(self.user, "loop.wants"))
+        os.symlink(self.user, os.path.join(self.user, "deeper"))
         self.unit("poll.timer", {"Triggers": "poll.service"})
         self.assertEqual(self.starters(), ([("poll.timer", "Triggers", "poll.service")], []))
 

@@ -2336,11 +2336,20 @@ def broken_link_on(path, problems):
     return None
 
 
+# The subdirectories of a unit directory that systemd reads (links in the
+# first three, drop-ins in the last). Nothing else, and nothing deeper.
+UNIT_SUBDIRS = (".wants", ".requires", ".upholds", ".d")
+
+
 def unit_files_on_disk(problems):
-    """Names of the non-template unit files in every user-unit directory
-    systemd lists that exists, links followed (systemd loads a linked file
-    from its target). Each directory, drop-in directory or link that can't
-    be read is a problem."""
+    """Names of the non-template unit files systemd can load from the user
+    unit directories it lists (`systemd-analyze --user unit-paths`): each
+    directory's own files, and the links in its .wants/, .requires/ and
+    .upholds/ directories. Links are followed, since systemd loads a linked
+    file from its target. Drop-in (.d/) directories are read too, for
+    errors only; systemd applies them itself in `show`. Each listed
+    directory evaluated on its own, at that fixed depth, so no walk, no
+    loops. Every directory, entry or link that can't be read is a problem."""
     if not have("systemd-analyze"):
         problems.append("systemd-analyze not found")
         return set()
@@ -2349,17 +2358,41 @@ def unit_files_on_disk(problems):
     if rc != 0 or not dirs:
         problems.append(f"systemd-analyze --user unit-paths failed (rc {rc})")
         return set()
-    names, seen = set(), set()
+    names = set()
 
-    def walk_error(e):
-        problems.append(f"{e.filename}: {e.strerror or e}")
+    def entries(directory):
+        """[(name, path, stat)] of a directory, links followed; problems for
+        the directory itself and for every entry that can't be stat'ed."""
+        try:
+            listing = sorted(os.listdir(directory))
+        except OSError as e:
+            problems.append(f"{directory}: {e.strerror or e}")
+            return []
+        out = []
+        for f in listing:
+            path = os.path.join(directory, f)
+            try:
+                out.append((f, path, os.stat(path)))
+            except FileNotFoundError:  # listed, so it exists: a link to nowhere
+                problems.append(f"{path}: broken link")
+            except OSError as e:
+                problems.append(f"{path}: {e.strerror or e}")
+        return out
+
+    def take(f, path, st):
+        if not f.endswith(UNIT_SUFFIXES) or "@." in f:  # templates: by hand
+            return
+        if stat.S_ISDIR(st.st_mode) or not os.access(path, os.R_OK):
+            problems.append(f"{path}: unreadable")
+            return
+        names.add(f)
 
     for top in dirs:
         # Only a path that doesn't exist is skipped (most of systemd's list
         # usually doesn't). os.path.lexists/isdir would also say False on a
         # permission error and hide the directory.
         try:
-            os.stat(top)
+            st = os.stat(top)
         except (FileNotFoundError, NotADirectoryError):
             broken = broken_link_on(top, problems)
             if broken:
@@ -2368,43 +2401,16 @@ def unit_files_on_disk(problems):
         except OSError as e:
             problems.append(f"{top}: {e.strerror or e}")
             continue
-        if not os.path.isdir(top):
+        if not stat.S_ISDIR(st.st_mode):
             problems.append(f"{top}: listed by systemd but not a directory")
             continue
-        for root, subdirs, files in os.walk(top, onerror=walk_error, followlinks=True):
-            real = os.path.realpath(root)
-            if real in seen:  # a link loop, or the same directory twice
-                subdirs[:] = []
-                continue
-            seen.add(real)
-            # Drop-in directories (*.d) are walked too, though their .conf
-            # files are never queried (systemd applies them in `show`): an
-            # error reading one is still a gap.
-            # systemd loads unit files from the directory itself and links
-            # from its *.wants/, *.requires/ and *.upholds/ directories, and
-            # nothing deeper: a file anywhere else is never loaded.
-            loaded_here = root == top or os.path.dirname(root) == top and \
-                root.endswith((".wants", ".requires", ".upholds"))
-            for f in files:
-                path = os.path.join(root, f)
-                unit_file = loaded_here and f.endswith(UNIT_SUFFIXES) and "@." not in f  # templates: by hand
-                # os.walk files an entry it can't stat (such as a link into a
-                # directory it may not enter) as a file; stat it again so that
-                # case is a problem, not a skipped name.
-                try:
-                    st = os.stat(path)
-                except FileNotFoundError:  # listed, so it exists: a link to nowhere
-                    problems.append(f"{path}: broken link")
-                    continue
-                except OSError as e:
-                    problems.append(f"{path}: {e.strerror or e}")
-                    continue
-                if not unit_file:
-                    continue
-                if not os.access(path, os.R_OK) or os.path.isdir(path):
-                    problems.append(f"{path}: unreadable")
-                    continue
-                names.add(f)
+        for f, path, st in entries(top):
+            if stat.S_ISDIR(st.st_mode) and f.endswith(UNIT_SUBDIRS):
+                for g, sub, sst in entries(path):
+                    if not f.endswith(".d"):
+                        take(g, sub, sst)
+            elif not stat.S_ISDIR(st.st_mode):
+                take(f, path, st)
     return names
 
 
