@@ -2464,15 +2464,17 @@ def unit_starters(unit):
         if problem:
             problems.append(problem.replace(name, shown, 1))
             continue
-        if values.get("LoadState") == "masked":  # linked to /dev/null: starts nothing
+        template = shown.split(" ", 1)[0] if name != shown.split(" ", 1)[0] else None
+        if values.get("LoadState") == "masked" and not template:  # linked to /dev/null: starts nothing
             continue
         if values.get("LoadState") != "loaded":
+            # A masked stand-in may be a mask on that one instance, which says
+            # nothing about the template's other instances: a gap too.
             problems.append(f"{shown}: LoadState={values.get('LoadState') or 'missing'}")
             continue
-        if name != shown.split(" ", 1)[0]:
+        if template:
             # A stand-in for a template: systemd prefers a file of that exact
             # instance name if one exists, so make sure it loaded the template.
-            template = shown.split(" ", 1)[0]
             if os.path.basename(values.get("FragmentPath", "")) != template:
                 problems.append(f"{shown}: the stand-in {name} loaded "
                                 f"{values.get('FragmentPath') or 'no file'}, not the template")

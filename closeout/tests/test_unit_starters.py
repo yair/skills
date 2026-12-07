@@ -150,6 +150,13 @@ class UnitStarters(Base):
         self.assertEqual(starters, [])
         self.assertEqual(problems, [f"worker@.service (any instance): the stand-in worker@closeout-probe.service "
                                     f"loaded {self.user}/worker@closeout-probe.service, not the template"])
+        # Round 13: a mask on the stand-in's exact name hides the template too.
+        os.unlink(os.path.join(self.user, "worker@closeout-probe.service"))
+        os.symlink("/dev/null", os.path.join(self.user, "worker@closeout-probe.service"))
+        self.units["worker@closeout-probe.service"] = {"LoadState": "masked", "FragmentPath": "/dev/null"}
+        self.save()
+        self.assertEqual(self.starters(), ([], ["worker@.service (any instance): LoadState=masked"]))
+        self.assertEqual(self.cli("poll.service").returncode, 2)
 
     def test_instance_with_only_a_wants_directory_is_queried(self):
         # Round 11: worker@blue.target has no file, only worker@blue.target.wants/.
