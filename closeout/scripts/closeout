@@ -2655,6 +2655,8 @@ def unit_starters(unit):
                 # instance, a socket's per-connection one or one a script
                 # starts, it may name this unit. That can't be ruled out.
                 for dep in deps:
+                    if is_template(unit) and template_of(dep) in targets:
+                        continue  # already a starter above: an instance of the target template
                     if PROBE_INSTANCE in dep:
                         pattern = dep.replace(PROBE_INSTANCE, "*")
                         # A template among the targets is matched as "some

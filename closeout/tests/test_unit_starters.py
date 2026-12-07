@@ -340,6 +340,9 @@ class UnitStarters(Base):
         self.save()
         self.assertIn(("feeder@.service (any instance)", "Wants", "worker@*.service"),
                       self.starters("worker@.service")[0])
+        # Round 34: that starter is not also a gap; the CLI exits 1.
+        self.assertEqual(self.starters("worker@.service")[1], [])
+        self.assertEqual(self.cli("worker@.service").returncode, 1)
 
     def test_instance_built_prefix_can_name_a_template_target(self):
         # Round 33: Wants=%i@blue.service in feeder@.service starts
