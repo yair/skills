@@ -2575,6 +2575,11 @@ def unit_starters(unit):
     queue = sorted(unit_files_on_disk(problems).items())
     queued = {name for name, _ in queue}
     discovered = set()
+    # For a template target: (starter, property, instance) waiting to learn
+    # whether systemd loads that instance from the template (it counts) or
+    # from a file of its own (it doesn't). Every queried name's LoadState
+    # and FragmentPath, to decide.
+    pending, loaded_from = [], {}
     while queue:
         name, shown = queue.pop(0)
         values, problem = systemctl_show(name, ("LoadState", "NeedDaemonReload", "FragmentPath", "DropInPaths")
@@ -2584,6 +2589,7 @@ def unit_starters(unit):
             continue
         template = shown.split(" ", 1)[0] if name != shown.split(" ", 1)[0] else None
         state = values.get("LoadState")
+        loaded_from[name] = (state, values.get("FragmentPath", ""))
         if name in discovered and state == "not-found":  # no template: it can't load, let alone start
             continue
         if state == "masked" and not template:  # linked to /dev/null: starts nothing
@@ -2617,14 +2623,18 @@ def unit_starters(unit):
         for prop in START_PROPS:
             deps = values.get(prop, "").split()
             if name not in targets:
-                hits = targets & set(deps)
+                for hit in sorted(targets & set(deps)):
+                    starters.append((shown, prop, hit))
                 if is_template(unit):
-                    # Asked about a template: starting any instance of it
-                    # (or of an alias of it) counts.
-                    hits |= {d for d in deps if template_of(d) in targets}
-                for hit in sorted(hits):
-                    # A name built from a stand-in's instance stands for any.
-                    starters.append((shown, prop, hit.replace(PROBE_INSTANCE, "*")))
+                    # Asked about a template: starting an instance of it (or
+                    # of an alias of it) counts when systemd loads that
+                    # instance from the template. One built from a stand-in's
+                    # instance can't have a file of its own: it counts, as *.
+                    for d in sorted(d for d in deps if d not in targets and template_of(d) in targets):
+                        if PROBE_INSTANCE in d:
+                            starters.append((shown, prop, d.replace(PROBE_INSTANCE, "*")))
+                        else:
+                            pending.append((shown, prop, d))
             if template:
                 # A dependency carrying the stand-in's (unique) instance name
                 # was built from the instance (%i, %I, %n, %N, ...): for some
@@ -2645,6 +2655,13 @@ def unit_starters(unit):
                     queued.add(dep)
                     discovered.add(dep)
                     queue.append((dep, dep))
+    for shown, prop, d in pending:
+        state, fragment = loaded_from.get(d, (None, ""))
+        if state is None:  # never queried (past the bound, or its query failed): already a gap
+            continue
+        if state == "loaded" and os.path.basename(fragment) in targets:
+            starters.append((shown, prop, d))
+        # not-found or masked: it can't start; a file of its own: not this template
     return starters, problems
 
 

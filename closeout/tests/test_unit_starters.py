@@ -326,6 +326,12 @@ class UnitStarters(Base):
         self.assertIn(("group.target", "Wants", "worker@blue.service"), starters)
         self.assertIn(("group.target", "Wants", "worker-alias@green.service"), starters)
         self.assertNotIn(("group.target", "Wants", "other@x.service"), starters)
+        # Round 32: an instance with a file of its own isn't the template.
+        self.unit("solo.target", {"Wants": "worker@solo.service"})
+        self.units["worker@solo.service"] = {"LoadState": "loaded",
+                                             "FragmentPath": os.path.join(self.user, "worker@solo.service")}
+        self.save()
+        self.assertNotIn(("solo.target", "Wants", "worker@solo.service"), self.starters("worker@.service")[0])
         # Another template whose instances each start an instance of this one.
         self.unit("feeder@.service")
         self.units["feeder@closeout-probe.service"] = {
