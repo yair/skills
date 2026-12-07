@@ -346,6 +346,25 @@ class UnitStarters(Base):
         self.assertIn("starter.service.d", problems[0])
         self.assertEqual(rc, 2)
 
+    def test_unreadable_drop_in_file_is_a_problem(self):
+        self.unit("starter.service", {"Wants": "other.service"})
+        locked = os.path.join(self.tmp.name, "wake.conf")
+        with open(locked, "w") as f:
+            f.write("[Unit]\nWants=poll.service\n")
+        os.makedirs(os.path.join(self.user, "starter.service.d"))
+        link = os.path.join(self.user, "starter.service.d", "wake.conf")
+        os.symlink(locked, link)  # through a link, as the finding had it
+        os.chmod(locked, 0)
+        try:
+            if os.access(locked, os.R_OK):
+                self.skipTest("running as root")
+            result = self.starters()
+            rc = self.cli("poll.service").returncode
+        finally:
+            os.chmod(locked, 0o644)
+        self.assertEqual(result, ([], [f"{link}: unreadable"]))
+        self.assertEqual(rc, 2)
+
     def test_unreadable_directory_is_a_problem(self):
         sub = os.path.join(self.user, "locked.wants")
         os.makedirs(sub)

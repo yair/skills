@@ -2448,6 +2448,10 @@ def unit_files_on_disk(problems):
                 for g, sub, sst in entries(path):
                     if not f.endswith(".d"):
                         take(g, sub, sst)
+                    elif g.endswith(".conf") and not stat.S_ISDIR(sst.st_mode) and not os.access(sub, os.R_OK):
+                        # A drop-in systemd can't read either: `show` would
+                        # answer without it, so the answer is incomplete.
+                        problems.append(f"{sub}: unreadable")
             elif not stat.S_ISDIR(st.st_mode):
                 take(f, path, st)
     return names
