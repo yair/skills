@@ -316,7 +316,7 @@ class Wakeups(Base):
     def test_thread_row_that_is_not_json_fails_closed(self):
         # Through the normal path: the provider row still maps the session
         # to its thread, so the checks run and fail closed on the payload.
-        for bad in ("{oops", "[1, 2]", "null"):
+        for bad in ("{oops", "[1, 2]", "null", "", None):
             self.sql("update orchestration_v2_projection_threads set payload_json=? where thread_id=?", bad, THREAD)
             self.assertEqual(self.co.t3_threads()[SESSION]["thread"], THREAD, bad)
             self.assertEqual(self.keys(self.wake()), ["unchecked:prwatches"], bad)

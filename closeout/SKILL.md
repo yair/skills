@@ -204,16 +204,25 @@ it is enabled (`systemctl --user is-enabled UNIT`):
 
 Those commands see only the units the manager has loaded. A unit that
 isn't loaded yet can still start this one later, so also search every
-directory `systemd-analyze --user unit-paths` lists, drop-in directories
-(`*.d/`) included:
+directory `systemd-analyze --user unit-paths` lists that exists (DIRS
+below; most of the list usually doesn't), drop-in directories (`*.d/`)
+included. systemd follows a linked unit file to its target,
+even one outside these directories, so the search must follow links
+too:
 
 - a `.timer`, `.socket` or `.path` file with the unit's own name, or its
-  template's (`NAME@`): these activate it without naming it;
-- any unit file or drop-in that names it (`grep -rlF UNIT DIRS`), such
-  as `Wants=`, `Requires=`, `BindsTo=`, `Upholds=`, `OnSuccess=`,
+  template's (`NAME@`): these activate it without naming it
+  (`find -L DIRS \( -name 'NAME.*' -o -name 'NAME@.*' \)`, NAME being
+  the unit's name without its suffix);
+- any unit file or drop-in that names it, read through links
+  (`grep -RlF UNIT DIRS`; capital `R`, since `-r` skips linked files),
+  such as `Wants=`, `Requires=`, `BindsTo=`, `Upholds=`, `OnSuccess=`,
   `OnFailure=` or a timer's `Unit=`;
 - a link named after it in a `*.wants/`, `*.requires/` or `*.upholds/`
-  directory (`find DIRS -name UNIT`).
+  directory (`find -L DIRS -name UNIT`).
+
+A link whose target you can't read, or any error from these commands,
+means the check isn't finished.
 
 Each unit you find this way is checked the same way, in turn. A unit in
 `/etc/systemd/user` can run in every user's manager: check it in yours,

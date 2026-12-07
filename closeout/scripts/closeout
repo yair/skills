@@ -1808,8 +1808,8 @@ def pr_watches(rep, con, tid):
         return 0
     found = 0
     for (payload,) in rows:
-        try:
-            thread = json.loads(payload or "{}")
+        try:  # an empty or NULL payload is unreadable too, not "no watches"
+            thread = json.loads(payload)
         except (json.JSONDecodeError, TypeError):
             thread = None
         if not isinstance(thread, dict):
