@@ -39,7 +39,7 @@ open items, each with a `->` next action. What it checks:
 | live | files written outside any repository, unless a repository owns an identical copy |
 | procs | shell jobs the session started that are still running |
 | FOREIGN | dirty files in the same repositories that this session did not write |
-| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox; T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs (PR watches) reporting to it; crontab lines, `at` jobs, and files that name the thread or its inbox in the config directory (`$XDG_CONFIG_HOME`, `~/.config`), every systemd user-unit directory (systemd's own list from `systemd-analyze --user unit-paths`, which includes `~/.local/share/systemd/user`, `/usr/local/lib/systemd/user` and `$XDG_RUNTIME_DIR/systemd/transient` where `systemd-run --user` timers live; symlinked ones at their target), `/etc/systemd/user`, `/etc/cron.d` and `/etc/crontab`. Each one is a question for the user (step 4), never something to end on your own. A source the checker couldn't read (Engine down, T3's database locked, the scan out of time) is an `unchecked:` WAKE item: the gate fails closed. Recent inbox senders are listed as INFO |
+| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox; T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs reporting to it; T3 PR watches on it (these work the other way round: settling the thread ends them); crontab lines, `at` jobs, and files that name the thread or its inbox in the config directory (`$XDG_CONFIG_HOME`, `~/.config`), every systemd user-unit directory (systemd's own list from `systemd-analyze --user unit-paths`, which includes `~/.local/share/systemd/user`, `/usr/local/lib/systemd/user` and `$XDG_RUNTIME_DIR/systemd/transient` where `systemd-run --user` timers live; symlinked ones at their target), `/etc/systemd/user`, `/etc/cron.d` and `/etc/crontab`. Each one is a question for the user (step 4), never something to end on your own. A source the checker couldn't read (Engine down, T3's database locked, the scan out of time) is an `unchecked:` WAKE item: the gate fails closed. Recent inbox senders are listed as INFO |
 | PARKED | never blocks: untracked files hidden only by the repository's local `.git/info/exclude`. It is listed every time on purpose, as a reminder |
 
 Authorship comes from the transcript: tool writes (Write/Edit/apply_patch),
@@ -164,9 +164,18 @@ The checker's WAKE items are the start. Then check what it can't see:
   fire, so it is no question for the user. The thread's own inbox only
   receives; its senders are the wake-ups (the follows, cron senders and
   inbox senders here).
-- **PR watches and delegated work**: a `watch_pull_request` still in
-  force (`unwatch_pull_request` ends it), or a `delegate_task` child still
-  running (`task_status`). Its completion reports back here.
+- **Delegated work**: a `delegate_task` child still running
+  (`task_status`). Its completion reports back here.
+- **PR watches** (the checker's `prwatch:` items; `list_thread_pull_requests`
+  shows them too) work the other way round. A `watch_pull_request` posts
+  here on news while the thread is unsettled or snoozed, but settling or
+  archiving the thread **ends the watch without a post** (T3 0.1.14,
+  `PullRequestWatchReactor`; brain 96a69d9f). Snoozing keeps it. So the
+  question for a PR watch is not whether it will wake the thread but
+  whether the user wants settling to stop it: keep it (snooze, or leave the
+  thread unsettled), let settling end it, or stop it now
+  (`unwatch_pull_request`). Ack it when the user keeps it or lets
+  settling end it, and say which in the debrief.
 - **The harness's own schedules**: session crons and `/loop` wake-ups
   (Claude Code: `CronList`).
 - **Inbox URLs this session handed out**: to a poller, another host,
@@ -181,14 +190,28 @@ The checker's WAKE items are the start. Then check what it can't see:
   above, such as a poller that reads its thread id from somewhere else.
 
 A file item says only that a file names the thread. Commented-out lines
-are skipped, but whether a unit is enabled or a script is still called
-is for you to look up (`systemctl --user list-timers`, the crontab line
-that runs it). If nothing active uses it (no enabled unit or timer, no
-crontab or `at` job that runs it, plain documentation), it can't post:
-ack it yourself and give that evidence under **Wake-ups kept** in the
-debrief, marked "inactive". Ending or editing it is still the user's
-call. Ask the user about every sender that is active, or that you
-couldn't settle either way, and say what you found in the question.
+are skipped, but whether the file can still run is for you to look up.
+A disabled unit can still be started, so before you call a unit
+inactive, check every way the unit can be activated, not only whether
+it is enabled (`systemctl --user is-enabled UNIT`):
+
+- it is running now: `systemctl --user is-active UNIT`;
+- a timer: `systemctl --user list-timers --all` (the ACTIVATES column);
+- a socket: `systemctl --user list-sockets --all`;
+- a path unit: `systemctl --user list-paths --all`;
+- a dependency: another unit that wants, requires or binds it,
+  `systemctl --user list-dependencies --reverse UNIT`.
+
+A unit in `/etc/systemd/user` can run in every user's manager: check it
+in yours, and treat it as active unless you can rule out the others. For
+a script, find what runs it: a crontab line, an `at` job, or a
+unit that names it (and then that unit, as above). Only when none of
+these can start it, or the file is plain documentation, can it not
+post: ack it yourself and give that evidence (the commands and what
+they showed) under **Wake-ups kept** in the debrief, marked "inactive".
+Ending or editing it is still the user's call. Ask the user about every
+sender that is active, or that you couldn't settle either way, and say
+what you found in the question.
 
 For each one, offer:
 
@@ -236,7 +259,8 @@ List them in the same NEEDS YOU report, for example:
 
 Act on each answer, then run the checker again. Ack each wake-up the user
 keeps, by the key `--json` shows (`follow:ID`, `schedule:ID`,
-`crontab:HASH`, `file:PATH:HASH`, `at:0000000007`, `unchecked:SOURCE`; an
+`prwatch:OWNER/REPO#NUMBER` (12 hex digits instead when those fields are
+odd), `crontab:HASH`, `file:PATH:HASH`, `at:0000000007`, `unchecked:SOURCE`; an
 id prefix such as `follow:317c5f90` or a glob such as `follow:*` works),
 and put it in the debrief. A file with several matching lines, such as two
 jobs in one `/etc/cron.d` file, gives one item per line. HASH is 12 hex
@@ -282,8 +306,9 @@ The body is plain prose under these headings, each short:
   plus the PARKED files still present.
 - **Wake-ups kept**: each automation that can still post into the
   thread, when it fires, what the user chose (left unsettled, or snoozed
-  until when), and what was moved or stopped instead; plus each file
-  match you acked as inactive, with the evidence.
+  until when), and what was moved or stopped instead; each PR watch
+  the user let settling end; plus each file match you acked as
+  inactive, with the evidence.
 - **Session**: harness, full session id (never shortened), T3 thread title, transcript path.
 
 Show the user the same debrief, then end with one line: *Debrief filed

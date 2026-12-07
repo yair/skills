@@ -1762,6 +1762,54 @@ def unchecked(rep, source, why, how):
             f"re-run closeout, or check by hand ({how}) and --ack unchecked:{source}")
 
 
+def pr_watch_key(link):
+    """repository#number when both are plain, else a digest of the link."""
+    repo, num = link.get("repository"), link.get("number")
+    if (isinstance(repo, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII)
+            and isinstance(num, int) and not isinstance(num, bool)):
+        return f"{repo}#{num}"
+    blob = json.dumps([link.get("host"), repo, num, link.get("url")], sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:12]
+
+
+def pr_watches(rep, con, tid):
+    """T3 PR watches on the thread: a pullRequests entry in the thread's
+    payload that carries a `watch` (T3 0.1.14, PullRequestWatchReactor). A
+    watch posts here on news while the thread is unsettled or snoozed;
+    settling or archiving the thread ends it without a post, so the question
+    is whether the user wants it to end. T3 never watches a stack-dismissed
+    link. Returns how many it found."""
+    rows, err = _q(con, "select payload_json from orchestration_v2_projection_threads "
+                        "where thread_id = ? and deleted_at is null", (tid,))
+    if err:
+        unchecked(rep, "prwatches", f"T3 thread row unreadable ({err})", "list_thread_pull_requests")
+        return 0
+    found = 0
+    for (payload,) in rows:
+        try:
+            thread = json.loads(payload or "{}")
+        except (json.JSONDecodeError, TypeError):
+            unchecked(rep, "prwatches", "T3 thread row is not JSON", "list_thread_pull_requests")
+            continue
+        links = thread.get("pullRequests") if isinstance(thread, dict) else None
+        if links is None:
+            continue
+        if not isinstance(links, list):
+            unchecked(rep, "prwatches", "T3 thread's pull requests are not a list", "list_thread_pull_requests")
+            continue
+        for link in links:
+            if not isinstance(link, dict) or link.get("watch") is None or link.get("source") == "stack-dismissed":
+                continue
+            found += 1
+            name = f"{clean_text(link.get('repository') or '?', 60)}#{clean_text(link.get('number'), 12)}"
+            rep.add("WAKE", "wake", "prwatch:" + pr_watch_key(link),
+                    f"T3 watch on pull request {name}: it posts here on news while the thread is unsettled "
+                    "or snoozed, and settling (or archiving) the thread ends it without a word",
+                    "ask: keep it (snooze the thread, or leave it unsettled) / let settling end it / "
+                    "stop it now (unwatch_pull_request)")
+    return found
+
+
 def _check_wakeups(rep, con, tid):
     found = 0
     rows, err = _q(con, "select task_id, title, enabled, schedule_json, next_run_at, last_run_at "
@@ -1821,17 +1869,18 @@ def _check_wakeups(rep, con, tid):
         rep.add("WAKE", "wake", "delegate:" + (child or sid),
                 f"delegated work {child or sid} ({origin or '?'}, {status or '?'}) reports back into this thread",
                 "ask: wait for it / cancel it (task_cancel) / let it report to a thread left unsettled")
+    found += pr_watches(rep, con, tid)
     rows, err = _q(con, "select run_id, workflow, title, status from workflow_runs where ended_at is null "
                         "and (instr(coalesce(input_json, ''), ?) or instr(coalesce(subject_json, ''), ?) "
                         "or instr(coalesce(tags_json, ''), ?))", (tid, tid, tid))
     if err and "no such table" not in err:
-        unchecked(rep, "workflows", f"T3 workflow runs unreadable ({err})", "list_thread_pull_requests")
+        unchecked(rep, "workflows", f"T3 workflow runs unreadable ({err})", "/workflows")
     for run_id, workflow, title, status in rows:
         found += 1
         rep.add("WAKE", "wake", "workflow:" + run_id,
-                f"T3 workflow run {clean_text(title or workflow)} ({status or '?'}) names this thread "
-                "(a PR watch or a workflow): it can post here",
-                "ask: keep it (leave the thread unsettled) / stop it (unwatch_pull_request, or t3_workflow_stop)")
+                f"T3 workflow run {clean_text(title or workflow)} ({clean_text(status or '?')}) names this "
+                "thread: it can post here",
+                "ask: keep it (leave the thread unsettled) / stop it (t3_workflow_stop)")
 
     # Each job and each source error is its own item (merge_copies joins
     # only byte-identical copies of one job).

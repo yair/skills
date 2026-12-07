@@ -250,11 +250,85 @@ class Wakeups(Base):
                  THREAD)
         self.sql("insert into orchestration_v2_projection_subagents values ('n2',?,'child-2','completed','t3',"
                  "'2026-12-01')", THREAD)
-        self.sql("insert into workflow_runs values ('w1','pr-watch','watch PR 12','waiting',null,?,null,null)",
+        self.sql("insert into workflow_runs values ('w1','review','review changes','waiting',null,?,null,null)",
                  json.dumps({"threadId": THREAD}))
-        self.sql("insert into workflow_runs values ('w2','pr-watch','old','done','2026-12-01',?,null,null)",
+        self.sql("insert into workflow_runs values ('w2','review','old','done','2026-12-01',?,null,null)",
                  json.dumps({"threadId": THREAD}))
-        self.assertEqual(self.keys(self.wake()), ["delegate:child-1", "workflow:w1"])
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), ["delegate:child-1", "workflow:w1"])
+        workflow = next(i for i in rep.items if i.key == "workflow:w1")
+        self.assertIn("review changes", workflow.text)
+        self.assertNotIn("PR watch", workflow.text)
+        self.assertNotIn("unwatch_pull_request", workflow.action)
+
+    # --- PR watches: settling the thread ends them, so they are a question too
+
+    def set_pull_requests(self, links):
+        self.sql("update orchestration_v2_projection_threads set payload_json=? where thread_id=?",
+                 json.dumps({"settledOverride": None, "pullRequests": links}), THREAD)
+
+    def test_pr_watch_is_a_wakeup_that_settling_ends(self):
+        watch = {"until": "checks", "since": "2026-12-07T10:00:00.000Z"}
+        self.set_pull_requests([
+            {"host": "github.com", "repository": "yair/skills", "number": 12,
+             "url": "https://github.com/yair/skills/pull/12", "source": "agent", "watch": watch},
+            {"host": "github.com", "repository": "yair/skills", "number": 13,
+             "url": "https://github.com/yair/skills/pull/13", "source": "agent"},  # linked, not watched
+            {"host": "github.com", "repository": "yair/skills", "number": 14,
+             "url": "https://github.com/yair/skills/pull/14", "source": "agent", "watch": None},
+            {"host": "github.com", "repository": "yair/skills", "number": 15,
+             "url": "https://github.com/yair/skills/pull/15", "source": "stack-dismissed", "watch": watch},
+            "not a link", 7, None])
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), ["prwatch:yair/skills#12"])
+        item = next(i for i in rep.items if i.key == "prwatch:yair/skills#12")
+        self.assertIn("yair/skills#12", item.text)
+        self.assertIn("settling (or archiving) the thread ends it", item.text)
+        self.assertIn("unwatch_pull_request", item.action)
+        self.assertIn("let settling end it", item.action)
+        self.assertEqual(self.keys(self.wake(["prwatch:yair/skills#12"])), [])
+        self.assertEqual(self.keys(self.wake(["prwatch:*"])), [])
+
+    def test_watch_on_another_thread_is_not_this_ones(self):
+        self.sql("update orchestration_v2_projection_threads set payload_json=? where thread_id=?",
+                 json.dumps({"pullRequests": [{"repository": "yair/skills", "number": 12, "watch": {}}]}),
+                 OTHER_THREAD)
+        self.assertEqual(self.keys(self.wake()), [])
+
+    def test_odd_pr_link_fields_get_a_stable_digest_key(self):
+        odd = {"host": ["x"], "repository": "yair/skills; rm -rf ~", "number": "12\nINJECTED",
+               "url": {"a": 1}, "watch": {"until": "checks"}}
+        self.set_pull_requests([odd, {"repository": "yair/skills", "number": True, "watch": {}}])
+        rep = self.wake()
+        keys = self.keys(rep)
+        self.assertEqual(len(keys), 2)
+        for key in keys:
+            self.assertRegex(key, r"^prwatch:[0-9a-f]{12}$")
+        self.assertEqual(keys, self.keys(self.wake()))  # stable across runs
+        for item in rep.items:
+            self.assertNotIn("\n", item.text)
+
+    def test_unreadable_pull_requests_fail_closed(self):
+        self.set_pull_requests({"not": "a list"})
+        self.assertEqual(self.keys(self.wake()), ["unchecked:prwatches"])
+        self.assertEqual(self.keys(self.wake(["unchecked:prwatches"])), [])
+
+    def test_thread_row_that_is_not_json_fails_closed(self):
+        self.sql("update orchestration_v2_projection_threads set payload_json='{oops' where thread_id=?", THREAD)
+        con = sqlite3.connect(f"file:{self.t3}?mode=ro", uri=True)
+        rep = self.co.Report([])
+        try:
+            self.co._check_wakeups(rep, con, THREAD)
+        finally:
+            con.close()
+        self.assertEqual(self.keys(rep), ["unchecked:prwatches"])
+
+    def test_thread_table_unreadable_fails_closed(self):
+        con = sqlite3.connect(":memory:")
+        rep = self.co.Report([])
+        self.assertEqual(self.co.pr_watches(rep, con, THREAD), 0)
+        con.close()
+        self.assertEqual(self.keys(rep), ["unchecked:prwatches"])
 
     # --- configured senders
 
