@@ -2289,11 +2289,13 @@ def cmd_session(args):
 
 UNIT_SUFFIXES = (".service", ".socket", ".target", ".device", ".mount", ".automount", ".swap",
                  ".timer", ".path", ".slice", ".scope")
-# Dependencies that can start a unit (Triggers= is a timer, socket or path
-# unit's). A property this systemd doesn't know is a directive it can't
-# have, so it simply comes back absent.
-START_PROPS = ("Wants", "Requires", "Requisite", "BindsTo", "PartOf", "Upholds", "OnSuccess",
-               "OnFailure", "Triggers")
+# Dependencies by which another unit starts this one (Triggers= is a
+# timer, socket or path unit's). Not Requisite= (it only fails when the
+# unit is inactive) nor PartOf= (it carries stops and restarts from the
+# named unit to the one declaring it, never a start to the named one). A
+# property this systemd doesn't know is a directive it can't have, so it
+# simply comes back absent.
+START_PROPS = ("Wants", "Requires", "BindsTo", "Upholds", "OnSuccess", "OnFailure", "Triggers")
 
 
 def systemctl_show(name, props):

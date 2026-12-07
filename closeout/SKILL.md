@@ -213,9 +213,10 @@ closeout unit-starters UNIT
 It runs `systemctl --user show` on every unit file in the directories
 `systemd-analyze --user unit-paths` lists (links followed, since systemd
 loads a linked file from its target). That loads each unit without
-starting it and gives its `Wants=`, `Requires=`, `Requisite=`,
-`BindsTo=`, `PartOf=`, `Upholds=`, `OnSuccess=`, `OnFailure=` and
-`Triggers=` (a timer's, socket's or path unit's) as systemd's own parser
+starting it and gives the dependencies that start another unit,
+`Wants=`, `Requires=`, `BindsTo=`, `Upholds=`, `OnSuccess=`,
+`OnFailure=` and `Triggers=` (a timer's, socket's or path unit's), as
+systemd's own parser
 resolves them: whitespace, continuation lines, drop-ins, aliases and
 specifiers such as `OnFailure=%p-handler.service`. Don't grep unit files
 for dependencies instead; only systemd's parser gets all of that right.

@@ -93,6 +93,15 @@ class UnitStarters(Base):
         self.assertEqual(self.starters("poll-handler.service")[0],
                          [("backup.service", "OnFailure", "poll-handler.service")])
 
+    def test_requisite_and_part_of_start_nothing(self):
+        # Requisite= fails when poll is inactive; PartOf= carries poll's stops
+        # and restarts to observer. Neither starts poll.
+        self.unit("observer.service", {"Requisite": "poll.service"})
+        self.unit("follower.service", {"PartOf": "poll.service"})
+        self.assertEqual(self.starters(), ([], []))
+        r = self.cli("poll.service")
+        self.assertEqual((r.returncode, r.stdout), (0, "no unit file on disk can start poll.service\n"))
+
     def test_templates_drop_ins_and_other_files_are_not_queried(self):
         self.unit("poll.service")
         self.unit("failure-handler@.service")  # not in the map: a query would be not-found
