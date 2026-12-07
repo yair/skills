@@ -39,7 +39,7 @@ open items, each with a `->` next action. What it checks:
 | live | files written outside any repository, unless a repository owns an identical copy |
 | procs | shell jobs the session started that are still running |
 | FOREIGN | dirty files in the same repositories that this session did not write |
-| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox; T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs reporting to it; T3 PR watches on it (these work the other way round: settling the thread ends them); crontab lines, `at` jobs, and files that name the thread or its inbox in the config directory (`$XDG_CONFIG_HOME`, `~/.config`), every systemd user-unit directory (systemd's own list from `systemd-analyze --user unit-paths`, which includes `~/.local/share/systemd/user`, `/usr/local/lib/systemd/user` and `$XDG_RUNTIME_DIR/systemd/transient` where `systemd-run --user` timers live; symlinked ones at their target), `/etc/systemd/user`, `/etc/cron.d` and `/etc/crontab`. Each one is a question for the user (step 4), never something to end on your own. A source the checker couldn't read (Engine down, T3's database locked, the scan out of time) is an `unchecked:` WAKE item: the gate fails closed. Recent inbox senders are listed as INFO |
+| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox; T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs reporting to it; T3 PR watches on it (these work the other way round: settling the thread ends them); crontab lines, `at` jobs, and files that name the thread or its inbox in the config directory (`$XDG_CONFIG_HOME`, `~/.config`), every systemd user-unit directory (systemd's own lists: the running manager's `UnitPath` and `systemd-analyze --user unit-paths`, which includes `~/.local/share/systemd/user`, `/usr/local/lib/systemd/user` and `$XDG_RUNTIME_DIR/systemd/transient` where `systemd-run --user` timers live; symlinked ones at their target), `/etc/systemd/user`, `/etc/cron.d` and `/etc/crontab`. Each one is a question for the user (step 4), never something to end on your own. A source the checker couldn't read (Engine down, T3's database locked, the scan out of time) is an `unchecked:` WAKE item: the gate fails closed. Recent inbox senders are listed as INFO |
 | PARKED | never blocks: untracked files hidden only by the repository's local `.git/info/exclude`. It is listed every time on purpose, as a reminder |
 
 Authorship comes from the transcript: tool writes (Write/Edit/apply_patch),
@@ -210,8 +210,9 @@ every unit file on disk too:
 closeout unit-starters UNIT
 ```
 
-It runs `systemctl --user show` on every unit in the directories
-`systemd-analyze --user unit-paths` lists: their files, the links in
+It runs `systemctl --user show` on every unit in the directories the
+running manager loads from (its `UnitPath`, and `systemd-analyze --user
+unit-paths`): their files, the links in
 their `.wants/`, `.requires/` and `.upholds/` directories, and the unit
 owning each such directory or drop-in directory, file or not (links
 followed, since systemd loads a linked file from its target). That loads each unit without

@@ -23,6 +23,13 @@ FAKE_SYSTEMCTL = '''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
 assert a[:2] == ["--user", "show"], a
+if a[2:] == ["-p", "UnitPath", "--value"]:  # the manager's load path
+    if os.path.exists(os.environ["FAKE_MANAGER_FAIL"]):
+        sys.exit(1)
+    paths = os.environ["FAKE_MANAGER_PATHS"]
+    with open(paths if os.path.exists(paths) else os.environ["FAKE_UNIT_PATHS"]) as f:
+        print(" ".join(f.read().split()))
+    sys.exit(0)
 name, props = a[2], [a[i + 1] for i in range(3, len(a), 2) if a[i] == "-p"]
 with open(os.environ["FAKE_SYSTEMCTL"]) as f:
     units = json.load(f)
@@ -56,6 +63,9 @@ class UnitStarters(Base):
             f.write(f"{self.user}\n{self.missing}\n")
         os.environ["FAKE_UNIT_PATHS"] = self.paths
         os.environ["FAKE_UNIT_PATHS_FAIL"] = os.path.join(self.tmp.name, "analyze-fails")
+        # The manager's UnitPath: the analyzer's list unless this file exists.
+        os.environ["FAKE_MANAGER_PATHS"] = os.path.join(self.tmp.name, "manager-paths")
+        os.environ["FAKE_MANAGER_FAIL"] = os.path.join(self.tmp.name, "manager-fails")
         self.map = os.path.join(self.tmp.name, "systemctl.json")
         os.environ["FAKE_SYSTEMCTL"] = self.map
         # Owners of .wants/ directories exist (systemd ships them); anything
@@ -522,6 +532,22 @@ class UnitStarters(Base):
         self.assertEqual(starters, [])
         self.assertEqual(sorted(problems), [f"{self.user}/default.target.wants: not a directory",
                                             f"{self.user}/starter.service.d: not a directory"])
+        self.assertEqual(self.cli("poll.service").returncode, 2)
+
+    def test_manager_load_path_is_the_authority(self):
+        # Round 27: the running manager loads from a directory the analyzer
+        # doesn't list.
+        extra = os.path.join(self.tmp.name, "manager-only")
+        os.makedirs(extra)
+        with open(os.path.join(extra, "starter.service"), "w") as f:
+            f.write("[Unit]\nWants=poll.service\n")
+        self.units["starter.service"] = {"LoadState": "loaded", "Wants": "poll.service"}
+        self.save()
+        with open(os.environ["FAKE_MANAGER_PATHS"], "w") as f:
+            f.write(f"{self.user} {extra}\n")
+        self.assertEqual(self.starters(), ([("starter.service", "Wants", "poll.service")], []))
+        open(os.environ["FAKE_MANAGER_FAIL"], "w").close()
+        self.assertEqual(self.starters(), ([], ["systemctl --user show -p UnitPath failed (rc 1)"]))
         self.assertEqual(self.cli("poll.service").returncode, 2)
 
     def test_unit_paths_failure_is_a_problem(self):

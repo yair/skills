@@ -1607,12 +1607,20 @@ def system_sender_roots():
 
 
 def systemd_user_unit_paths():
-    """systemd's own list of user-unit directories (`systemd-analyze --user
-    unit-paths`, which needs no user bus), or [] without it."""
-    if not have("systemd-analyze"):
-        return []
-    rc, out, _ = run(["systemd-analyze", "--user", "unit-paths"], timeout=10)
-    return [x.strip() for x in out.splitlines() if x.strip().startswith("/")] if rc == 0 else []
+    """systemd's user-unit directories: the running manager's own load path
+    (`systemctl --user show -p UnitPath`, which needs the user bus) and
+    `systemd-analyze --user unit-paths` (which doesn't), each when
+    available. The caller adds the per-user directories as a fallback."""
+    paths = []
+    if have("systemctl"):
+        rc, out, _ = run(["systemctl", "--user", "show", "-p", "UnitPath", "--value"], timeout=10)
+        if rc == 0:
+            paths += [x for x in out.split() if x.startswith("/")]
+    if have("systemd-analyze"):
+        rc, out, _ = run(["systemd-analyze", "--user", "unit-paths"], timeout=10)
+        if rc == 0:
+            paths += [x.strip() for x in out.splitlines() if x.strip().startswith("/") and x.strip() not in paths]
+    return paths
 
 
 def wake_file_roots():
@@ -2419,14 +2427,23 @@ def unit_files_on_disk(problems):
     only, as systemd applies them itself in `show`. Each listed directory
     is read on its own at that fixed depth: no walk, no loops. Every
     directory, entry or link that can't be read is a problem."""
+    # The running manager's own load path is the authority (UnitPath); the
+    # analyzer's list, computed without asking the manager, is read as well,
+    # in case they differ. Either one failing is a gap.
+    rc, out, err = run(["systemctl", "--user", "show", "-p", "UnitPath", "--value"], timeout=10)
+    dirs = [x for x in out.split() if x.startswith("/")]
+    if rc != 0 or not dirs:
+        problems.append(f"systemctl --user show -p UnitPath failed (rc {rc})")
+        return {}
     if not have("systemd-analyze"):
         problems.append("systemd-analyze not found")
         return {}
     rc, out, err = run(["systemd-analyze", "--user", "unit-paths"], timeout=10)
-    dirs = [x.strip() for x in out.splitlines() if x.strip().startswith("/")]
-    if rc != 0 or not dirs:
+    extra = [x.strip() for x in out.splitlines() if x.strip().startswith("/")]
+    if rc != 0 or not extra:
         problems.append(f"systemd-analyze --user unit-paths failed (rc {rc})")
         return {}
+    dirs += [d for d in extra if d not in dirs]
     names = {}
 
     def entries(directory):

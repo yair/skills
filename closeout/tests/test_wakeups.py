@@ -65,7 +65,13 @@ class Wakeups(Base):
         self.unit_paths = os.path.join(self.tmp.name, "unit-paths")
         open(self.unit_paths, "w").close()
         os.environ["FAKE_UNIT_PATHS"] = self.unit_paths
+        # The running manager's load path (systemctl --user show -p UnitPath):
+        # none unless a test writes one.
+        self.manager_paths = os.path.join(self.tmp.name, "manager-paths")
+        os.environ["FAKE_MANAGER_PATHS"] = self.manager_paths
         for name, body in (("atq", "#!/bin/sh\nexit 0\n"), ("at", "#!/bin/sh\nexit 1\n"),
+                           ("systemctl", '#!/bin/sh\n[ "$*" = "--user show -p UnitPath --value" ] || exit 2\n'
+                                         '[ -f "$FAKE_MANAGER_PATHS" ] || exit 1\ncat "$FAKE_MANAGER_PATHS"\n'),
                            ("systemd-analyze", '#!/bin/sh\n[ "$1 $2" = "--user unit-paths" ] || exit 2\n'
                                                'cat "$FAKE_UNIT_PATHS"\n')):
             with open(os.path.join(bindir, name), "w") as f:
@@ -382,6 +388,18 @@ class Wakeups(Base):
             f.write(OTHER_THREAD + "\n")
         rep = self.wake()
         self.assertEqual(self.keys(rep), [self.ckey(2), self.fkey(os.path.realpath(os.path.join(cfg, "thread-id")), 1)])
+
+    def test_manager_only_unit_directory_is_scanned(self):
+        # unit-starters round 27, applied to the file scan: the running
+        # manager may load from a directory the analyzer doesn't list.
+        units = os.path.join(self.tmp.name, "manager-only")
+        os.makedirs(units)
+        unit = os.path.join(units, "poll.service")
+        with open(unit, "w") as f:
+            f.write(f"[Service]\nExecStart=/usr/bin/gh-watch --thread {THREAD}\n")
+        with open(self.manager_paths, "w") as f:
+            f.write(units + "\n")
+        self.assertEqual(self.keys(self.wake()), [self.fkey(os.path.realpath(unit), 2)])
 
     def test_user_units_outside_dot_config_are_scanned(self):
         # Review round 3 F1: systemd also loads $XDG_DATA_HOME/systemd/user,
