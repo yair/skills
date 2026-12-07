@@ -2460,7 +2460,7 @@ def unit_starters(unit):
         targets.add(f"{base}@{rest[rest.rfind('.'):]}")
     starters = []
     for name, shown in sorted(unit_files_on_disk(problems).items()):
-        values, problem = systemctl_show(name, ("LoadState",) + START_PROPS)
+        values, problem = systemctl_show(name, ("LoadState", "FragmentPath") + START_PROPS)
         if problem:
             problems.append(problem.replace(name, shown, 1))
             continue
@@ -2469,6 +2469,14 @@ def unit_starters(unit):
         if values.get("LoadState") != "loaded":
             problems.append(f"{shown}: LoadState={values.get('LoadState') or 'missing'}")
             continue
+        if name != shown.split(" ", 1)[0]:
+            # A stand-in for a template: systemd prefers a file of that exact
+            # instance name if one exists, so make sure it loaded the template.
+            template = shown.split(" ", 1)[0]
+            if os.path.basename(values.get("FragmentPath", "")) != template:
+                problems.append(f"{shown}: the stand-in {name} loaded "
+                                f"{values.get('FragmentPath') or 'no file'}, not the template")
+                continue
         if name in targets:
             continue
         for prop in START_PROPS:

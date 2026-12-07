@@ -133,14 +133,29 @@ class UnitStarters(Base):
         # template's file, drop-ins and .wants/ links.
         self.unit("worker@.service")
         self.unit("worker@.service.d/more.conf")
-        self.units["worker@closeout-probe.service"] = {"LoadState": "loaded", "OnFailure": "poll.service"}
+        self.units["worker@closeout-probe.service"] = {
+            "LoadState": "loaded", "OnFailure": "poll.service",
+            "FragmentPath": os.path.join(self.user, "worker@.service")}
         self.save()
         self.assertEqual(self.starters(), ([("worker@.service (any instance)", "OnFailure", "poll.service")], []))
+
+    def test_stand_in_shadowed_by_a_real_instance_file_is_a_problem(self):
+        # Round 12: systemd prefers a file of the exact instance name.
+        self.unit("worker@.service")
+        self.unit("worker@closeout-probe.service")
+        self.units["worker@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@closeout-probe.service")}
+        self.save()
+        starters, problems = self.starters()
+        self.assertEqual(starters, [])
+        self.assertEqual(problems, [f"worker@.service (any instance): the stand-in worker@closeout-probe.service "
+                                    f"loaded {self.user}/worker@closeout-probe.service, not the template"])
 
     def test_instance_with_only_a_wants_directory_is_queried(self):
         # Round 11: worker@blue.target has no file, only worker@blue.target.wants/.
         self.unit("worker@.target")
-        self.units["worker@closeout-probe.target"] = {"LoadState": "loaded"}
+        self.units["worker@closeout-probe.target"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.target")}
         os.makedirs(os.path.join(self.user, "worker@blue.target.wants"))
         os.symlink(os.path.join(self.user, "poll.service"),
                    os.path.join(self.user, "worker@blue.target.wants", "poll.service"))
