@@ -28,7 +28,14 @@ assert a[-2] == "--", a
 name, props = a[-1], [a[i + 1] for i in range(2, len(a) - 2, 2) if a[i] == "-p"]
 with open(os.environ["FAKE_SYSTEMCTL"]) as f:
     units = json.load(f)
-unit = units.get(name, {"LoadState": "not-found"})
+# The CLI picks a random stand-in name (closeoutprobe<12 hex>); answer it
+# as the fixtures' fixed one.
+import re
+fixed = re.sub(r"closeoutprobe[0-9a-f]{12}", "closeout-probe", name)
+unit = units.get(name, units.get(fixed, {"LoadState": "not-found"}))
+if isinstance(unit, dict) and fixed != name:
+    unit = {k: (v.replace("closeout-probe", re.search(r"closeoutprobe[0-9a-f]{12}", name).group(0))
+                if isinstance(v, str) else v) for k, v in unit.items()}
 if unit == "FAIL":
     print("Failed to connect to bus", file=sys.stderr)
     sys.exit(1)
@@ -292,6 +299,22 @@ class UnitStarters(Base):
         self.unit("kick.timer", {"Triggers": "-poll.service"})
         r = self.cli("--", "-poll.service")
         self.assertEqual((r.returncode, r.stdout), (1, "kick.timer: Triggers=-poll.service\n"))
+
+    def test_asking_about_a_template_itself(self):
+        # Round 30: systemd won't show worker@.service; ask through a stand-in.
+        self.unit("worker.socket", {"Triggers": "worker@.service"})
+        self.unit("worker@.service")
+        self.units["worker@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.service"),
+            "Names": "worker@closeout-probe.service worker-alias@closeout-probe.service"}
+        self.unit("other.socket", {"Triggers": "worker-alias@.service"})
+        self.save()
+        self.assertEqual(self.starters("worker@.service"),
+                         ([("other.socket", "Triggers", "worker-alias@.service"),
+                           ("worker.socket", "Triggers", "worker@.service")], []))
+        r = self.cli("worker@.service")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("worker.socket: Triggers=worker@.service", r.stdout)
 
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}

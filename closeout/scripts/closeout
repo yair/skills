@@ -2541,12 +2541,26 @@ def unit_starters(unit):
     problems = []
     if not have("systemctl"):
         return [], ["systemctl not found"]
-    own, problem = systemctl_show(unit, ("LoadState", "Names"))
-    if problem:
-        return [], [problem]
-    if own.get("LoadState") not in ("loaded", "not-found", "masked"):
-        problems.append(f"{unit}: LoadState={own.get('LoadState') or 'missing'}")
-    targets = {unit} | set(own.get("Names", "").split())
+    if is_template(unit):
+        # systemd won't show a bare template; ask through a stand-in
+        # instance, and match the template's names (its aliases' too).
+        probe = unit_query(unit)[0]
+        own, problem = systemctl_show(probe, ("LoadState", "Names", "FragmentPath"))
+        if problem:
+            return [], [problem]
+        if own.get("LoadState") not in ("loaded", "not-found", "masked"):
+            problems.append(f"{unit}: LoadState={own.get('LoadState') or 'missing'} (through {probe})")
+        elif own.get("LoadState") == "loaded" and not is_template(os.path.basename(own.get("FragmentPath", ""))):
+            problems.append(f"{unit}: the stand-in {probe} loaded {own.get('FragmentPath') or 'no file'}, "
+                            "not the template")
+        targets = {unit} | {template_of(n) for n in own.get("Names", "").split() if template_of(n)}
+    else:
+        own, problem = systemctl_show(unit, ("LoadState", "Names"))
+        if problem:
+            return [], [problem]
+        if own.get("LoadState") not in ("loaded", "not-found", "masked"):
+            problems.append(f"{unit}: LoadState={own.get('LoadState') or 'missing'}")
+        targets = {unit} | set(own.get("Names", "").split())
     # An instance (name@inst.service) is started through its template too:
     # an Accept=yes socket's Triggers= names the template. Under each of its
     # names, so an alias instance also matches the canonical template.
