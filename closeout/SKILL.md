@@ -229,13 +229,13 @@ check isn't finished. Then the cases it can't answer:
 
 - instances no unit names: `unit-starters` asks about each template
   (`NAME@.service`) through a stand-in instance with a new random name
-  each run (`NAME@closeout-probe-…`), which gets the template's file,
+  each run (`NAME@closeoutprobe…`), which gets the template's file,
   drop-ins and links, and it follows every concrete instance that a
-  resolved dependency names (`Wants=worker@blue.service`), since a `%i`
-  or `%N` dependency resolves differently per instance. An instance that
-  only a script or a person starts by name is yours to check by hand
-  (below): treat any such instance you can't rule out as able to start
-  the unit;
+  resolved dependency names (`Wants=worker@blue.service`). A dependency
+  built from the instance name (`%i`, `%N`, …) differs per instance, so
+  when one could name the unit for some instance (a socket's
+  per-connection instance, one a script starts), it reports that as
+  `unchecked:` rather than guess;
 - D-Bus activation: a `SystemdService=` naming it in
   `~/.local/share/dbus-1/services`, `/usr/local/share/dbus-1/services` or
   `/usr/share/dbus-1/services` (`grep -RlF` in those that exist);

@@ -2363,7 +2363,8 @@ UNIT_SUBDIRS = (".wants", ".requires", ".upholds", ".d")
 # (except names built from the instance itself, %i, which are by hand).
 # The name is new on every run, so no file, mask or drop-in can be made
 # for it; unit_starters still checks that nothing instance-specific loaded.
-PROBE_INSTANCE = "closeout-probe-" + uuid.uuid4().hex[:12]
+# No dashes, so %I (the unescaped instance, '-' -> '/') spells it the same.
+PROBE_INSTANCE = "closeoutprobe" + uuid.uuid4().hex[:12]
 # A bound on the queries one run makes; past it the answer is a gap.
 MAX_UNIT_QUERIES = 5000
 
@@ -2535,6 +2536,17 @@ def unit_starters(unit):
             if name not in targets:
                 for hit in sorted(targets & set(deps)):
                     starters.append((shown, prop, hit))
+            if template:
+                # A dependency carrying the stand-in's (unique) instance name
+                # was built from the instance (%i, %I, %n, %N, ...): for some
+                # instance, a socket's per-connection one or one a script
+                # starts, it may name this unit. That can't be ruled out.
+                for dep in deps:
+                    if PROBE_INSTANCE in dep:
+                        pattern = dep.replace(PROBE_INSTANCE, "*")
+                        named = [t for t in sorted(targets) if "@." not in t and fnmatch.fnmatchcase(t, pattern)]
+                        if named:
+                            problems.append(f"{shown}: {prop}={pattern} names {named[0]} for some instance")
             for dep in deps:
                 base, at, inst = dep.partition("@")
                 if at and inst and not inst.startswith(".") and PROBE_INSTANCE not in dep \

@@ -187,11 +187,28 @@ class UnitStarters(Base):
         self.save()
         self.assertEqual(self.starters()[0], [("worker-alias@.service (any instance)", "Wants", "poll.service")])
 
+    def test_instance_built_dependency_that_can_name_the_unit_is_a_problem(self):
+        # Round 21: an Accept=yes socket creates worker@<connection>.service,
+        # whose OnFailure=cleanup@%i.service names a unit per connection.
+        self.unit("worker.socket", {"Triggers": "worker@.service"})
+        self.unit("worker@.service")
+        self.units["worker@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.service"),
+            "OnFailure": "cleanup@closeout-probe.service", "Wants": "log@worker@closeout-probe.service"}
+        self.units["cleanup@conn-7.service"] = {"LoadState": "loaded"}
+        self.save()
+        self.assertEqual(self.starters("cleanup@conn-7.service"),
+                         ([], ["worker@.service (any instance): OnFailure=cleanup@*.service "
+                               "names cleanup@conn-7.service for some instance"]))
+        self.assertEqual(self.cli("cleanup@conn-7.service").returncode, 2)
+        # A unit no instance-built name can match is unaffected.
+        self.assertEqual(self.starters(), ([], []))
+
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
         self.assertEqual(len(names), 3)
         for n in names:
-            self.assertRegex(n, r"^closeout-probe-[0-9a-f]{12}$")
+            self.assertRegex(n, r"^closeoutprobe[0-9a-f]{12}$")
 
     def co_fresh(self):
         from test_false_positives import load
@@ -231,8 +248,12 @@ class UnitStarters(Base):
         self.units["worker@green.service"] = {"LoadState": "loaded", "Triggers": "poll.service"}
         self.save()
         # missing@x.service has no template: not-found, so it starts nothing.
+        # worker@blue is found; the template's %N rule could also name the
+        # handler for some other instance, which stays a gap (round 21).
         self.assertEqual(self.starters("failure-handler@worker@blue.service"),
-                         ([("worker@blue.service", "OnFailure", "failure-handler@worker@blue.service")], []))
+                         ([("worker@blue.service", "OnFailure", "failure-handler@worker@blue.service")],
+                          ["worker@.service (any instance): OnFailure=failure-handler@worker@*.service "
+                           "names failure-handler@worker@blue.service for some instance"]))
         # Discovered instances are followed in turn (worker@green from worker@blue).
         self.assertEqual(self.starters(), ([("worker@green.service", "Triggers", "poll.service")], []))
 
