@@ -2420,6 +2420,20 @@ def template_of(name):
     return f"{parts[0]}@{parts[2]}" if parts and parts[1] else None
 
 
+def could_name_instance(pattern, template):
+    """Whether a name pattern whose only wildcard is * (unit names can't
+    hold other glob characters) could match some instance of a template:
+    NAME@<something>.suffix. An over-approximation, so a gap is never
+    missed: only the literal text before the first * and after the last
+    are compared with the template's head (NAME@) and suffix."""
+    parts = unit_parts(template)
+    if not parts or "*" not in pattern:
+        return False
+    head, suffix = parts[0] + "@", parts[2]
+    first, last = pattern.split("*")[0], pattern.split("*")[-1]
+    return (head.startswith(first) or first.startswith(head)) and (last.endswith(suffix) or suffix.endswith(last))
+
+
 def unit_query(name):
     """(name to give `systemctl show`, name to report) for a unit file or
     directory owner name, or None when it isn't a unit name."""
@@ -2643,7 +2657,13 @@ def unit_starters(unit):
                 for dep in deps:
                     if PROBE_INSTANCE in dep:
                         pattern = dep.replace(PROBE_INSTANCE, "*")
-                        named = [t for t in sorted(targets) if not is_template(t) and fnmatch.fnmatchcase(t, pattern)]
+                        # A template among the targets is matched as "some
+                        # instance of it" only when the template itself was
+                        # asked about (for an instance it is there for
+                        # exact Triggers= matches).
+                        named = [t for t in sorted(targets)
+                                 if (could_name_instance(pattern, t) if is_template(t) and is_template(unit)
+                                     else not is_template(t) and fnmatch.fnmatchcase(t, pattern))]
                         if named:
                             problems.append(f"{shown}: {prop}={pattern} names {named[0]} for some instance")
             for dep in deps:

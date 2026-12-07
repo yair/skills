@@ -341,6 +341,33 @@ class UnitStarters(Base):
         self.assertIn(("feeder@.service (any instance)", "Wants", "worker@*.service"),
                       self.starters("worker@.service")[0])
 
+    def test_instance_built_prefix_can_name_a_template_target(self):
+        # Round 33: Wants=%i@blue.service in feeder@.service starts
+        # worker@blue.service from feeder@worker.service.
+        self.unit("worker@.service")
+        self.units["worker@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "worker@.service")}
+        self.unit("feeder@.service")
+        self.units["feeder@closeout-probe.service"] = {
+            "LoadState": "loaded", "FragmentPath": os.path.join(self.user, "feeder@.service"),
+            "Wants": "closeout-probe@blue.service log-closeout-probe.service"}
+        self.save()
+        starters, problems = self.starters("worker@.service")
+        self.assertEqual(starters, [])
+        self.assertEqual(problems, ["feeder@.service (any instance): Wants=*@blue.service names "
+                                    "worker@.service for some instance"])
+        self.assertEqual(self.cli("worker@.service").returncode, 2)
+
+    def test_could_name_instance(self):
+        f = self.co.could_name_instance
+        self.assertTrue(f("*@blue.service", "worker@.service"))
+        self.assertTrue(f("worker@*.service", "worker@.service"))
+        self.assertTrue(f("wor*", "worker@.service"))
+        self.assertTrue(f("*", "worker@.service"))
+        self.assertFalse(f("log-*.service", "worker@.service"))
+        self.assertFalse(f("*@blue.socket", "worker@.service"))
+        self.assertFalse(f("worker@blue.service", "worker@.service"))  # no wildcard: exact matching applies
+
     def test_stand_in_name_is_new_on_every_run(self):
         names = {self.co_fresh().PROBE_INSTANCE for _ in range(3)}
         self.assertEqual(len(names), 3)
