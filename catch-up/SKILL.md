@@ -166,9 +166,12 @@ verdict, and starts no new review; `engine submit CHANGE` is what sends the new
 head through review again. Either way it needs a fresh review and, after
 that, Yair's verdict again. So don't rebase by reflex.
 
-**The base.** For an Engine change, compare against the repository's
-configured base (`engine repo show REPO`) as the canonical checkout has it
-locally: Engine lands there, and it can be ahead of `origin`. Call that
+**The base.** For an open Engine change, compare against the base the
+change records (`engine mr show CHANGE`; `mr open --base` can override the
+repository's default); for work with no change yet, the repository's
+configured base (`engine repo show REPO`). Use that branch as the canonical
+checkout has it locally: Engine lands there, and it can be ahead of
+`origin`. Call that
 `BASE` below. For a GitHub PR, `BASE` is `origin/<base branch>` after
 `git fetch origin`.
 
