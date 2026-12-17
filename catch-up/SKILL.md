@@ -20,8 +20,9 @@ Without asking, for this thread's **own** work only:
   claimed, when the evidence for dropping them is clear (see 2);
 - `engine worktree rm` for those tasks, and stopping processes this thread
   started, by recorded handle;
-- `engine mr land` on an `approved` change, where the repository's rules
-  let the session land;
+- landing an `approved` change the thread still wants (`engine mr land`,
+  or `engine changeset land` for a task with changes in several
+  repositories), where the repository's rules let the session land;
 - rebasing a task branch in its own worktree when step 3 says it is needed,
   and `engine submit` after that;
 - settling the thread at the very end of a drop, when closeout is clean.
@@ -122,10 +123,16 @@ don't run closeout and don't settle it.
    (task id, or a PID after checking its command line), never by port, name
    or pattern. Leave anything you didn't start, shared data and other
    sessions' dirty files alone, and note them.
+
 Steps 5 and 6 are for a thread that drops as a whole.
 
-5. **Close out.** Run the `closeout` skill in full. It asks about
-   wake-ups, files what was learned, and writes the debrief.
+5. **Close out.** First, if any decision from steps 1 or 2 is still
+   Yair's (an `approved` change he hasn't said to drop, a task another
+   actor holds, a GitHub action), stop here and ask. closeout lands
+   `approved` changes on its own, so running it now could land the very
+   work you meant to drop. Resume only once each one is resolved. Then run
+   the `closeout` skill in full. It asks about wake-ups, files what was
+   learned, and writes the debrief.
 6. **Settle.** Only when closeout ended clean (`closeout check` exits 0,
    its debrief is filed, and Yair kept no wake-up) and every step above
    succeeded: call T3's `t3_thread_organize` with `settle` as your last tool
@@ -160,9 +167,9 @@ precondition for any rebase, never a reason for one.
 
 | State | Do |
 |---|---|
-| `approved` | Land it (`engine mr land CHANGE --by ACTOR`), if the repository lets the session land. Otherwise it waits on Yair. |
-| In review, held, or waiting on Yair's verdict, and still lands cleanly | Leave it. Report who it waits on. |
-| `returned`, or findings to answer | Fix in the task worktree, rebasing in the same step if the base moved under it, then `engine submit`. |
+| `approved` | Land it, if the repository lets the session land: `engine mr land CHANGE --by ACTOR`, or, when the task has changes in several repositories, `engine changeset land TASK --by ACTOR` (Engine refuses to land those one by one). Otherwise it waits on Yair. |
+| In review, held, or waiting on Yair's verdict, and still lands cleanly | Leave it, even with nonblocking findings on it. Report who it waits on and the findings. |
+| `returned` (the status, not merely a finding) | Fix in the task worktree, rebasing in the same step if the base moved under it, then `engine submit`. |
 | Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then `engine submit`. |
 | Commits in a worktree, no change opened yet | Rebase only on a trigger, and only if the worktree is clean. Leave dirty edits untouched. |
 | In-place change (repository lock) | Never rebase. Follow the Engine guide's in-place procedure. |
