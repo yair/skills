@@ -20,18 +20,23 @@ Without asking, for this thread's **own** work only:
   claimed, when the evidence for dropping them is clear (see 2);
 - `engine worktree rm` for those tasks, and stopping processes this thread
   started, by recorded handle;
-- landing an `approved` change the thread still wants (`engine mr land`,
-  or `engine changeset land` for a task with changes in several
-  repositories), where the repository's rules let the session land;
+- landing an `approved` change of a task the thread owns and still wants
+  (`engine mr land`, or `engine changeset land` for a task with changes in
+  several repositories), where the repository's rules let the session
+  land. Yair adjudicated `land`, and he has told admins to land approved
+  changes at once; that covers the push Engine makes when the repository
+  has `push_on_land`. It is the one GitHub publication this skill makes
+  without asking;
 - rebasing a task branch in its own worktree when step 3 says it is needed,
-  and `engine submit` after that;
+  and `engine submit CHANGE` after that;
 - settling the thread at the very end of a drop, when closeout is clean.
 
 Always ask first, in one question that lists every item:
 
-- anything on GitHub: closing a PR or issue, commenting, pushing, rebasing a
-  PR branch that is already pushed. Yair's rule is that agents act on GitHub
-  in his name only for an action he asked for;
+- anything else on GitHub: closing a PR or issue, commenting, pushing,
+  rebasing a PR branch that is already pushed, and landing a change whose
+  push isn't covered above. Yair's rule is that agents act on GitHub in his
+  name only for an action he asked for;
 - anything that isn't this thread's: another session's task, claim, files or
   worktree, a teammate's PR.
 
@@ -132,7 +137,11 @@ Steps 5 and 6 are for a thread that drops as a whole.
    `approved` changes on its own, so running it now could land the very
    work you meant to drop. Resume only once each one is resolved. Then run
    the `closeout` skill in full. It asks about wake-ups, files what was
-   learned, and writes the debrief.
+   learned, and writes the debrief. Its own "fix what needs nobody" step
+   stays inside this skill's rules: closeout counts a task the thread
+   only commented on as its own, so before it lands, files, submits or
+   removes anything, check the item against step 1's ownership test and
+   the ask-first list above, and ask about whatever fails either.
 6. **Settle.** Only when closeout ended clean (`closeout check` exits 0,
    its debrief is filed, and Yair kept no wake-up) and every step above
    succeeded: call T3's `t3_thread_organize` with `settle` as your last tool
@@ -149,7 +158,7 @@ For an Engine change, `engine mr read CHANGE` gives the thread of review;
 ### Modernize only when it is needed
 
 A rebase recaptured by `engine mr refresh` clears the change's reviewer
-verdict, and starts no new review; `engine submit` is what sends the new
+verdict, and starts no new review; `engine submit CHANGE` is what sends the new
 head through review again. Either way it needs a fresh review and, after
 that, Yair's verdict again. So don't rebase by reflex.
 
@@ -169,8 +178,8 @@ precondition for any rebase, never a reason for one.
 |---|---|
 | `approved` | Land it, if the repository lets the session land: `engine mr land CHANGE --by ACTOR`, or, when the task has changes in several repositories, `engine changeset land TASK --by ACTOR` (Engine refuses to land those one by one). Otherwise it waits on Yair. |
 | In review, held, or waiting on Yair's verdict, and still lands cleanly | Leave it, even with nonblocking findings on it. Report who it waits on and the findings. |
-| `returned` (the status, not merely a finding) | Fix in the task worktree, rebasing in the same step if the base moved under it, then `engine submit`. |
-| Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then `engine submit`. |
+| `returned` (the status, not merely a finding) | Fix in the task worktree, rebasing in the same step if the base moved under it, then `engine submit CHANGE`. |
+| Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then `engine submit CHANGE`. |
 | Commits in a worktree, no change opened yet | Rebase only on a trigger, and only if the worktree is clean. Leave dirty edits untouched. |
 | In-place change (repository lock) | Never rebase. Follow the Engine guide's in-place procedure. |
 | GitHub PR | Rebase locally if needed; ask before pushing. |
@@ -193,9 +202,12 @@ smallest credible rewrite in the summary.
 **Rebasing.** Keep the branch linear: rebase onto the base, never merge the
 base in (Engine lands commit by commit). Compare with
 `git range-diff OLD_BASE..OLD_HEAD BASE..HEAD`, run the focused checks for
-the touched area, then `engine submit TASK --by ACTOR --lineage LINEAGE`.
-It refreshes an open change (rerunning its stored evidence command) or
-opens one, and sends it to review.
+the touched area, then `engine submit CHANGE --by ACTOR --lineage LINEAGE`
+for the change you reworked. Name the change, not the task: given a task,
+submit picks its most recently updated change, which in a multi-repository
+task can be a sibling. It refreshes the change (rerunning its stored
+evidence command) and sends it to review. Only a task with no change yet
+is submitted by task id.
 
 ### Summarize
 
