@@ -23,7 +23,7 @@ Without asking, for this thread's **own** work only:
 - `engine mr land` on an `approved` change, where the repository's rules
   let the session land;
 - rebasing a task branch in its own worktree when step 3 says it is needed,
-  and `engine mr refresh` / `engine submit` after that;
+  and `engine submit` after that;
 - settling the thread at the very end of a drop, when closeout is clean.
 
 Always ask first, in one question that lists every item:
@@ -32,8 +32,11 @@ Always ask first, in one question that lists every item:
   PR branch that is already pushed. Yair's rule is that agents act on GitHub
   in his name only for an action he asked for;
 - anything that isn't this thread's: another session's task, claim, files or
-  worktree, a teammate's PR;
-- an adjudication of any kind. The land verdict is Yair's.
+  worktree, a teammate's PR.
+
+Never, even when asked to do it for him: adjudicate. Every verdict (land,
+abandon a change, uphold or overrule a finding) is Yair's; you may only lay
+the question before him.
 
 Use your genius's own actor as `--by`, never `yair`. Engine ids may be
 shortened to 8 characters; session ids never.
@@ -44,9 +47,15 @@ Old threads are often compacted, so read the record, not your memory.
 `closeout` below means `scripts/closeout` in the closeout skill's directory.
 
 ```
-closeout check --json      # own tasks, MRs, dirty files, commits, jobs, wake-ups
+closeout check --json      # candidates: tasks, MRs, dirty files, commits, jobs, wake-ups
 closeout digest            # the user's asks, promises, files and commands
 ```
+
+Treat closeout's list as candidates, not ownership: it also lists tasks the
+thread only commented on, and failed claim attempts. A task is the
+thread's own only when the digest or `engine task show` shows this thread
+filed, grabbed, or successfully claimed it (and the claim is still yours).
+Mutate nothing you haven't shown to be the thread's own.
 
 Add what closeout doesn't list:
 
@@ -81,12 +90,16 @@ Give each item a verdict:
 - **CONTINUE** when the work is still needed, or when dropping is a
   borderline call.
 
-The thread as a whole drops only when every item drops. Otherwise do 2A
-for the dropped items and 3 for the rest, and report both.
+The thread as a whole drops only when every item drops. Then do all of
+2A. In a mixed thread, do only 2A steps 1 to 4, for the dropped items
+only, then 3 for the rest, and report both. A mixed thread is still live:
+don't run closeout and don't settle it.
 
 ## 2A. DROP
 
-1. **Engine.** For each dropped task this thread owns:
+1. **Engine.** For each dropped task this thread owns that isn't already
+   `done` or `abandoned` (Engine refuses to abandon those; they need only
+   step 4's worktree check):
 
        engine task abandon TASK --by ACTOR --note "<reason, citing the evidence>"
 
@@ -102,11 +115,15 @@ for the dropped items and 3 for the rest, and report both.
 3. **Brain.** Close the thread's obsolete todos:
    `brain update ID --status done --body "<old body> Dropped: <reason>"`,
    after checking the id is a todo this thread created.
-4. **Clean up.** `engine worktree rm` for the abandoned tasks' worktrees.
+4. **Clean up.** `engine worktree rm` for the worktrees of the dropped
+   tasks, including ones already `done` or `abandoned`, if a worktree is
+   still there.
    Stop processes and jobs this thread started, strictly by recorded handle
    (task id, or a PID after checking its command line), never by port, name
    or pattern. Leave anything you didn't start, shared data and other
    sessions' dirty files alone, and note them.
+Steps 5 and 6 are for a thread that drops as a whole.
+
 5. **Close out.** Run the `closeout` skill in full. It asks about
    wake-ups, files what was learned, and writes the debrief.
 6. **Settle.** Only when closeout ended clean (`closeout check` exits 0,
@@ -124,28 +141,42 @@ For an Engine change, `engine mr read CHANGE` gives the thread of review;
 
 ### Modernize only when it is needed
 
-A rebase plus `engine mr refresh` ends the change's current review and
-sends it back to the queue. So don't rebase by reflex:
+A rebase recaptured by `engine mr refresh` clears the change's reviewer
+verdict, and starts no new review; `engine submit` is what sends the new
+head through review again. Either way it needs a fresh review and, after
+that, Yair's verdict again. So don't rebase by reflex.
+
+**The base.** For an Engine change, compare against the repository's
+configured base (`engine repo show REPO`) as the canonical checkout has it
+locally: Engine lands there, and it can be ahead of `origin`. Call that
+`BASE` below. For a GitHub PR, `BASE` is `origin/<base branch>` after
+`git fetch origin`.
+
+**Rebase triggers.** Rebase only for one of: a conflict with the base,
+conceptual drift (below), or a returned change you are reworking anyway.
+A base that merely moved on is no trigger. A clean worktree is a
+precondition for any rebase, never a reason for one.
+
 
 | State | Do |
 |---|---|
 | `approved` | Land it (`engine mr land CHANGE --by ACTOR`), if the repository lets the session land. Otherwise it waits on Yair. |
 | In review, held, or waiting on Yair's verdict, and still lands cleanly | Leave it. Report who it waits on. |
-| `returned`, or findings to answer | Fix in the task worktree, then refresh. Rebase in the same step if the base moved under it. |
-| Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then refresh. |
-| Commits in a worktree, no change opened yet | Rebase onto the fetched base if the worktree is clean. Leave dirty edits untouched. |
+| `returned`, or findings to answer | Fix in the task worktree, rebasing in the same step if the base moved under it, then `engine submit`. |
+| Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then `engine submit`. |
+| Commits in a worktree, no change opened yet | Rebase only on a trigger, and only if the worktree is clean. Leave dirty edits untouched. |
 | In-place change (repository lock) | Never rebase. Follow the Engine guide's in-place procedure. |
 | GitHub PR | Rebase locally if needed; ask before pushing. |
 
 **Does it still land cleanly?**
-`git merge-tree --write-tree origin/BASE BRANCH` exits 0 when there is no
+`git merge-tree --write-tree BASE BRANCH` exits 0 when there is no
 textual conflict. Landing replays commits one at a time, so treat this as a
 first check, not proof.
 
 **Conceptual drift.** A clean merge doesn't prove the change still fits.
 List what moved under it:
 
-    git log --oneline $(git merge-base origin/BASE BRANCH)..origin/BASE -- <paths the change touches>
+    git log --oneline $(git merge-base BASE BRANCH)..BASE -- <paths the change touches>
 
 Read those commits. Look for changed APIs or invariants, deleted or moved
 paths, or a newer way of doing the same thing. If the goal still holds but
@@ -154,10 +185,10 @@ smallest credible rewrite in the summary.
 
 **Rebasing.** Keep the branch linear: rebase onto the base, never merge the
 base in (Engine lands commit by commit). Compare with
-`git range-diff OLD_BASE..OLD_HEAD origin/BASE..HEAD`, run the focused
-checks for the touched area, then `engine mr refresh CHANGE --by ACTOR`
-(or `engine submit TASK --by ACTOR --lineage LINEAGE` when the change isn't
-open yet).
+`git range-diff OLD_BASE..OLD_HEAD BASE..HEAD`, run the focused checks for
+the touched area, then `engine submit TASK --by ACTOR --lineage LINEAGE`.
+It refreshes an open change (rerunning its stored evidence command) or
+opens one, and sends it to review.
 
 ### Summarize
 
