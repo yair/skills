@@ -1,0 +1,175 @@
+---
+name: catch-up
+description: Get Yair back into an old agent thread with little reading, or clear it out when its work is no longer needed. Inventories what the thread owns (Engine tasks and MRs, worktrees, GitHub PRs, brain todos), checks each against live state, then either drops it (abandons the thread's own Engine tasks, cleans up, runs closeout and settles) or continues it (lands what is approved, rebases only when needed) and ends with a 15-second summary. Use when the user says "catch up", "catch me up", "where were we", "where does this stand" or "is this still needed" in a thread that has been idle.
+---
+
+# catch-up — back into an old thread, or out of it
+
+Adapted from `catch-up` in [t3dotgg/tstack](https://github.com/t3dotgg/tstack)
+(MIT, © 2026 Theo Browne), for Engine tasks, T3 threads and Yair's rules.
+
+The goal is minimal reading for Yair: either the thread's work is still
+needed and he gets a short summary with one next step, or it isn't and the
+thread ends cleanly, settled, with nothing dangling.
+
+## What "catch up" authorizes
+
+Without asking, for this thread's **own** work only:
+
+- `engine task abandon` on Engine tasks this thread filed, grabbed or
+  claimed, when the evidence for dropping them is clear (see 2);
+- `engine worktree rm` for those tasks, and stopping processes this thread
+  started, by recorded handle;
+- `engine mr land` on an `approved` change, where the repository's rules
+  let the session land;
+- rebasing a task branch in its own worktree when step 3 says it is needed,
+  and `engine mr refresh` / `engine submit` after that;
+- settling the thread at the very end of a drop, when closeout is clean.
+
+Always ask first, in one question that lists every item:
+
+- anything on GitHub: closing a PR or issue, commenting, pushing, rebasing a
+  PR branch that is already pushed. Yair's rule is that agents act on GitHub
+  in his name only for an action he asked for;
+- anything that isn't this thread's: another session's task, claim, files or
+  worktree, a teammate's PR;
+- an adjudication of any kind. The land verdict is Yair's.
+
+Use your genius's own actor as `--by`, never `yair`. Engine ids may be
+shortened to 8 characters; session ids never.
+
+## 1. Inventory: what does this thread own?
+
+Old threads are often compacted, so read the record, not your memory.
+`closeout` below means `scripts/closeout` in the closeout skill's directory.
+
+```
+closeout check --json      # own tasks, MRs, dirty files, commits, jobs, wake-ups
+closeout digest            # the user's asks, promises, files and commands
+```
+
+Add what closeout doesn't list:
+
+- GitHub PRs and issues this thread opened or watches (T3's
+  `list_thread_pull_requests`, and links in the digest);
+- brain todos this thread created (`brain remember --kind todo` in the
+  digest);
+- for each Engine task: `engine task show TASK` and, for each change,
+  `engine mr show CHANGE` (status, verdict, who it waits on).
+
+If the thread owns nothing at all, say so in one line and offer closeout.
+
+## 2. Is each item still needed?
+
+Check each against live state, never against the transcript.
+`git fetch origin` in the repository first.
+
+- **Already finished?** Task done or abandoned, change landed, PR merged or
+  closed.
+- **Does the problem still exist** on the base branch? It may have been
+  fixed, removed, or made moot by a newer design. Read the code; a passing
+  grep is not proof.
+- **Did someone else cover it?** Another Engine task or change
+  (`engine task list --all`, searched by the task's keywords), a commit on
+  the base, an upstream fix, a teammate's further-along PR.
+- **Is it still worth Yair's attention?**
+
+Give each item a verdict:
+
+- **DROP** only when the evidence is clear, and you can cite it (a commit,
+  a landed change id, a file that no longer exists).
+- **CONTINUE** when the work is still needed, or when dropping is a
+  borderline call.
+
+The thread as a whole drops only when every item drops. Otherwise do 2A
+for the dropped items and 3 for the rest, and report both.
+
+## 2A. DROP
+
+1. **Engine.** For each dropped task this thread owns:
+
+       engine task abandon TASK --by ACTOR --note "<reason, citing the evidence>"
+
+   This also abandons its live changes and releases its locks. If another
+   task or change superseded it, name that id in the note. Skip, and ask
+   about, a task that another actor holds or that has an `approved` change:
+   an approved change that is no longer wanted is Yair's call.
+2. **GitHub** (ask first, see above). Propose closing this thread's PRs and
+   the issues it opened, each with a one-line reason. When ours yields to a
+   teammate's open PR, leave the shared issue open for theirs, and propose
+   a comment on their PR linking ours. Follow the repository's comment
+   conventions (`t3code-upstream` for pingdotgg/t3code).
+3. **Brain.** Close the thread's obsolete todos:
+   `brain update ID --status done --body "<old body> Dropped: <reason>"`,
+   after checking the id is a todo this thread created.
+4. **Clean up.** `engine worktree rm` for the abandoned tasks' worktrees.
+   Stop processes and jobs this thread started, strictly by recorded handle
+   (task id, or a PID after checking its command line), never by port, name
+   or pattern. Leave anything you didn't start, shared data and other
+   sessions' dirty files alone, and note them.
+5. **Close out.** Run the `closeout` skill in full. It asks about
+   wake-ups, files what was learned, and writes the debrief.
+6. **Settle.** Only when closeout ended clean (`closeout check` exits 0,
+   its debrief is filed, and Yair kept no wake-up) and every step above
+   succeeded: call T3's `t3_thread_organize` with `settle` as your last tool
+   call. Otherwise leave the thread unsettled and report what blocks it.
+   When Yair kept a wake-up, snooze instead, as closeout says.
+
+## 3. CONTINUE
+
+### Rehydrate
+
+For an Engine change, `engine mr read CHANGE` gives the thread of review;
+`engine mr workpack CHANGE` writes `.engine/RESUME.md` in its worktree.
+
+### Modernize only when it is needed
+
+A rebase plus `engine mr refresh` ends the change's current review and
+sends it back to the queue. So don't rebase by reflex:
+
+| State | Do |
+|---|---|
+| `approved` | Land it (`engine mr land CHANGE --by ACTOR`), if the repository lets the session land. Otherwise it waits on Yair. |
+| In review, held, or waiting on Yair's verdict, and still lands cleanly | Leave it. Report who it waits on. |
+| `returned`, or findings to answer | Fix in the task worktree, then refresh. Rebase in the same step if the base moved under it. |
+| Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then refresh. |
+| Commits in a worktree, no change opened yet | Rebase onto the fetched base if the worktree is clean. Leave dirty edits untouched. |
+| In-place change (repository lock) | Never rebase. Follow the Engine guide's in-place procedure. |
+| GitHub PR | Rebase locally if needed; ask before pushing. |
+
+**Does it still land cleanly?**
+`git merge-tree --write-tree origin/BASE BRANCH` exits 0 when there is no
+textual conflict. Landing replays commits one at a time, so treat this as a
+first check, not proof.
+
+**Conceptual drift.** A clean merge doesn't prove the change still fits.
+List what moved under it:
+
+    git log --oneline $(git merge-base origin/BASE BRANCH)..origin/BASE -- <paths the change touches>
+
+Read those commits. Look for changed APIs or invariants, deleted or moved
+paths, or a newer way of doing the same thing. If the goal still holds but
+the implementation no longer fits, stop before rebasing and describe the
+smallest credible rewrite in the summary.
+
+**Rebasing.** Keep the branch linear: rebase onto the base, never merge the
+base in (Engine lands commit by commit). Compare with
+`git range-diff OLD_BASE..OLD_HEAD origin/BASE..HEAD`, run the focused
+checks for the touched area, then `engine mr refresh CHANGE --by ACTOR`
+(or `engine submit TASK --by ACTOR --lineage LINEAGE` when the change isn't
+open yet).
+
+### Summarize
+
+Leave the thread unsettled. Write for a 15-second read, with no commit logs
+and no diff play-by-play:
+
+- **What this is:** one sentence on the problem and why it still matters.
+- **Where it's at:** task and change ids (8 characters), PR links, what is
+  built, what you landed or rebased, and who it waits on now (Yair's
+  verdict, a reviewer, this thread, CI).
+- **What's left:** one to three bullets of real blockers or remaining work.
+- **Next step:** one concrete action or one decision, recommendation first.
+
+Add one line for each item you dropped, with its evidence, and one for each
+item you left alone because it isn't this thread's.
