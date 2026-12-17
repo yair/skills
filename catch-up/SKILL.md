@@ -1,6 +1,6 @@
 ---
 name: catch-up
-description: Get Yair back into an old agent thread with little reading, or clear it out when its work is no longer needed. Inventories what the thread owns (Engine tasks and MRs, worktrees, GitHub PRs, brain todos), checks each against live state, then either drops it (abandons the thread's own Engine tasks, cleans up, runs closeout and settles) or continues it (lands what is approved, rebases only when needed) and ends with a 15-second summary. Use when the user says "catch up", "catch me up", "where were we", "where does this stand" or "is this still needed" in a thread that has been idle.
+description: Get Yair back into an old agent thread with little reading, or clear it out when its work is no longer needed. Inventories what the thread owns (Engine tasks and MRs, worktrees, GitHub PRs, brain todos), checks each against live state, then either drops it (abandons the thread's own Engine tasks, cleans up, runs closeout and settles) or continues it (offers to land what is approved, rebases only when needed) and ends with a 15-second summary. Use when the user says "catch up", "catch me up", "where were we", "where does this stand" or "is this still needed" in a thread that has been idle.
 ---
 
 # catch-up — back into an old thread, or out of it
@@ -18,25 +18,22 @@ Without asking, for this thread's **own** work only:
 
 - `engine task abandon` on Engine tasks this thread filed, grabbed or
   claimed, when the evidence for dropping them is clear (see 2);
-- `engine worktree rm` for those tasks, and stopping processes this thread
-  started, by recorded handle;
-- landing an `approved` change of a task the thread owns and still wants
-  (`engine mr land`, or `engine changeset land` for a task with changes in
-  several repositories), where the repository's rules let the session
-  land. Yair adjudicated `land`, and he has told admins to land approved
-  changes at once; that covers the push Engine makes when the repository
-  has `push_on_land`. It is the one GitHub publication this skill makes
-  without asking;
+- `engine worktree rm` for those tasks once they are `done` or
+  `abandoned`, and stopping processes this thread started, by recorded
+  handle, except anything that can post into the thread;
 - rebasing a task branch in its own worktree when step 3 says it is needed,
   and `engine submit CHANGE` after that;
 - settling the thread at the very end of a drop, when closeout is clean.
 
 Always ask first, in one question that lists every item:
 
-- anything else on GitHub: closing a PR or issue, commenting, pushing,
-  rebasing a PR branch that is already pushed, and landing a change whose
-  push isn't covered above. Yair's rule is that agents act on GitHub in his
-  name only for an action he asked for;
+- anything on GitHub: closing a PR or issue, commenting, pushing, rebasing
+  a PR branch that is already pushed. Yair's rule is that agents act on
+  GitHub in his name only for an action he asked for;
+- landing an `approved` change (`engine mr land`, `engine changeset land`).
+  Landing pushes when the repository has `push_on_land`, so it is asked
+  like any other GitHub push, unless Yair already said, for that change,
+  to land it;
 - anything that isn't this thread's: another session's task, claim, files or
   worktree, a teammate's PR.
 
@@ -121,13 +118,17 @@ don't run closeout and don't settle it.
 3. **Brain.** Close the thread's obsolete todos:
    `brain update ID --status done --body "<old body> Dropped: <reason>"`,
    after checking the id is a todo this thread created.
-4. **Clean up.** `engine worktree rm` for the worktrees of the dropped
-   tasks, including ones already `done` or `abandoned`, if a worktree is
-   still there.
+4. **Clean up.** `engine worktree rm` only for worktrees of tasks the
+   thread owns (step 1's test) that are now `done` or `abandoned`, whether
+   step 1 abandoned them or they were already terminal. Leave the worktree
+   of a task you skipped in step 1 until Yair decides.
    Stop processes and jobs this thread started, strictly by recorded handle
    (task id, or a PID after checking its command line), never by port, name
-   or pattern. Leave anything you didn't start, shared data and other
-   sessions' dirty files alone, and note them.
+   or pattern. Leave alone anything that can post into this thread (an
+   Engine follow, a scheduled task, a cron sender, a PR watch): those are
+   closeout's wake-up questions, and Yair decides them. Leave anything you
+   didn't start, shared data and other sessions' dirty files alone, and
+   note them.
 
 Steps 5 and 6 are for a thread that drops as a whole.
 
@@ -176,7 +177,7 @@ precondition for any rebase, never a reason for one.
 
 | State | Do |
 |---|---|
-| `approved` | Land it, if the repository lets the session land: `engine mr land CHANGE --by ACTOR`, or, when the task has changes in several repositories, `engine changeset land TASK --by ACTOR` (Engine refuses to land those one by one). Otherwise it waits on Yair. |
+| `approved` | Ask to land it (see "What catch up authorizes"), then land: `engine mr land CHANGE --by ACTOR`, or, when the task has changes in several repositories, `engine changeset land TASK --by ACTOR` (Engine refuses to land those one by one). A changeset lands every approved change of the task, so name each one in the question, and hold the landing while any of them is marked DROP or has a decision pending. |
 | In review, held, or waiting on Yair's verdict, and still lands cleanly | Leave it, even with nonblocking findings on it. Report who it waits on and the findings. |
 | `returned` (the status, not merely a finding) | Fix in the task worktree, rebasing in the same step if the base moved under it, then `engine submit CHANGE`. |
 | Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then `engine submit CHANGE`. |
