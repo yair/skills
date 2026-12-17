@@ -23,6 +23,9 @@ Without asking, for this thread's **own** work only:
   handle, except anything that can post into the thread;
 - rebasing a task branch in its own worktree when step 3 says it is needed,
   and `engine submit CHANGE` after that;
+- landing an `approved` change of a task the thread owns and still wants,
+  when landing pushes nothing: every repository it lands in has
+  `push_on_land` false (`engine repo show REPO`);
 - settling the thread at the very end of a drop, when closeout is clean.
 
 Always ask first, in one question that lists every item:
@@ -30,10 +33,10 @@ Always ask first, in one question that lists every item:
 - anything on GitHub: closing a PR or issue, commenting, pushing, rebasing
   a PR branch that is already pushed. Yair's rule is that agents act on
   GitHub in his name only for an action he asked for;
-- landing an `approved` change (`engine mr land`, `engine changeset land`).
-  Landing pushes when the repository has `push_on_land`, so it is asked
-  like any other GitHub push, unless Yair already said, for that change,
-  to land it;
+- landing an `approved` change that pushes: when any repository it lands
+  in, changeset members included, has `push_on_land` true, Engine pushes,
+  so it is asked like any other GitHub push, unless Yair already said, for
+  that change, to land it;
 - anything that isn't this thread's: another session's task, claim, files or
   worktree, a teammate's PR.
 
@@ -177,7 +180,7 @@ precondition for any rebase, never a reason for one.
 
 | State | Do |
 |---|---|
-| `approved` | Ask to land it (see "What catch up authorizes"), then land: `engine mr land CHANGE --by ACTOR`, or, when the task has changes in several repositories, `engine changeset land TASK --by ACTOR` (Engine refuses to land those one by one). A changeset lands every approved change of the task, so name each one in the question, and hold the landing while any of them is marked DROP or has a decision pending. |
+| `approved` | Land it, asking first if it pushes (see "What catch up authorizes"): `engine mr land CHANGE --by ACTOR`, or, when the task has worktree changes in several repositories, `engine changeset land TASK --by ACTOR` (Engine refuses to land those one by one). A changeset lands every approved change of the task, so name each one in any question, and hold the landing while any of them is marked DROP or has a decision pending. When the task mixes an in-place change with worktree changes, Engine lands neither: report the set to Yair for a landing decision. |
 | In review, held, or waiting on Yair's verdict, and still lands cleanly | Leave it, even with nonblocking findings on it. Report who it waits on and the findings. |
 | `returned` (the status, not merely a finding) | Fix in the task worktree, rebasing in the same step if the base moved under it, then `engine submit CHANGE`. |
 | Conflicts with the base, or conceptual drift (below) | Rebase in the task worktree, then `engine submit CHANGE`. |
