@@ -165,6 +165,13 @@ creates the inbox again, under the same task id with a new token.
 
 `--base http://HOST:PORT` overrides the backend address, which normally comes
 from `T3CODE_HOST`/`T3CODE_PORT` or the `t3code.service` unit's environment.
+Published `/api/hooks/...` URLs use `T3CODE_HOOKS_URL` when set, otherwise the
+backend origin. It comes from the same place as host and port: the process
+environment when that names the backend (always inside T3), else the unit's.
+RPC always uses the backend origin. `--base` overrides both origins.
+`T3CODE_HOOKS_URL` must be an HTTP(S) origin without path, query or userinfo;
+use the plain HTTP proxy origin when hooks remain on the old tailnet port.
+`T3CODE_PUBLIC_URL` is the UI origin and is not used for hooks.
 Commands talk to the backend as the user they run as, so run them as the
 backend's user.
 
@@ -220,6 +227,7 @@ The hook never blocks a prompt. On failure it logs one reason code to
 | `thread-unavailable` | The thread is archived or deleted. |
 | `hook-timeout` | The backend took more than 5 s. |
 | `backend-address-unavailable-use-base` | No `T3CODE_HOST`/`T3CODE_PORT` and no readable `t3code.service`. |
+| `invalid-hooks-origin` | `T3CODE_HOOKS_URL` is not a bare HTTP(S) origin (no path, query or userinfo). In the hook, the "inbox is live" line is then missing and `hook.log` says why. |
 | `t3-data-readable-by-others` | Another user could read T3's database or the transcripts. Make the home directory 700. |
 | `backend-without-filters` | Logged, but the line still appears: the backend predates 0.1.1, so empty messages still become blank turns. Update T3. |
 

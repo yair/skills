@@ -210,27 +210,50 @@ def is_inbox(task):
                 and task["schedule"].get("type") == "webhook")
 
 
-def base_url(override=None):
-    if override:
-        base = override.rstrip("/")
-    else:
-        env = dict(os.environ)
-        if not (env.get("T3CODE_HOST") and env.get("T3CODE_PORT")):
-            result = subprocess.run(["systemctl", "--user", "show", "t3code.service",
-                                     "-p", "Environment", "--value"],
-                                    capture_output=True, text=True, timeout=1, check=True)
-            service = dict(item.split("=", 1) for item in shlex.split(result.stdout) if "=" in item)
-            for key in ("T3CODE_HOST", "T3CODE_PORT"):
-                env[key] = env.get(key) or service.get(key, "")
-        host, port = env.get("T3CODE_HOST"), env.get("T3CODE_PORT")
-        if not host or not port or host in ("0.0.0.0", "::"):
-            raise InboxError("backend-address-unavailable-use-base")
-        base = "http://" + ("[" + host + "]" if ":" in host else host) + ":" + port
+def backend_env():
+    """T3CODE_* settings, all from one source: the process environment when it
+    names the backend (always the case inside T3), else the t3code.service
+    unit's environment. So the hooks origin never comes from a different
+    backend than the address RPC goes to, and a hook never pays for systemctl."""
+    env = dict(os.environ)
+    if not (env.get("T3CODE_HOST") and env.get("T3CODE_PORT")):
+        result = subprocess.run(["systemctl", "--user", "show", "t3code.service",
+                                 "-p", "Environment", "--value"],
+                                capture_output=True, text=True, timeout=1, check=True)
+        service = dict(item.split("=", 1) for item in shlex.split(result.stdout) if "=" in item)
+        for key in ("T3CODE_HOST", "T3CODE_PORT", "T3CODE_HOOKS_URL"):
+            env[key] = env.get(key) or service.get(key, "")
+    return env
+
+
+def checked_origin(base, code):
     parsed = urlsplit(base)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username
             or parsed.password or parsed.query or parsed.fragment or parsed.path not in ("", "/")):
-        raise InboxError("invalid-base-origin")
+        raise InboxError(code)
     return base.rstrip("/")
+
+
+def endpoints(override=None):
+    """(backend origin for RPC, origin that published URLs use). --base sets
+    both. Otherwise T3CODE_HOOKS_URL, when set, is the published origin: the
+    plain-HTTP address that stays reachable when t3 itself listens on
+    loopback behind an HTTPS proxy."""
+    if override:
+        base = checked_origin(override.rstrip("/"), "invalid-base-origin")
+        return base, base
+    env = backend_env()
+    host, port = env.get("T3CODE_HOST"), env.get("T3CODE_PORT")
+    if not host or not port or host in ("0.0.0.0", "::"):
+        raise InboxError("backend-address-unavailable-use-base")
+    base = checked_origin("http://" + ("[" + host + "]" if ":" in host else host) + ":" + port,
+                          "invalid-base-origin")
+    hooks = env.get("T3CODE_HOOKS_URL")
+    return base, (checked_origin(hooks.rstrip("/"), "invalid-hooks-origin") if hooks else base)
+
+
+def base_url(override=None):
+    return endpoints(override)[0]
 
 
 def bearer():
@@ -421,7 +444,7 @@ def webhook_schedule(current):
     return schedule
 
 
-def open_inbox(thread, base, token):
+def open_inbox(thread, base, token, published=None):
     require_private()
     with thread_lock(thread):
         config = thread_config(thread)  # Always refresh, including on cached hook calls.
@@ -441,7 +464,7 @@ def open_inbox(thread, base, token):
             if TEXT_FILTER not in (current["schedule"].get("filters") or []):
                 log_hook("backend-without-filters")  # Before 0.1.1; the inbox still works.
         result = {"threadId": thread, "taskId": task_id(thread),
-                  "url": inbox_url(base, current), "envelope": {key: "" for key in ENVELOPE_FIELDS}}
+                  "url": inbox_url(published or base, current), "envelope": {key: "" for key in ENVELOPE_FIELDS}}
         cache = xdg("CACHE") / (task_id(thread) + ".json")
         serialized = json.dumps(result)
         # Keep the per-thread cache in sync after checking live DB settings above.
@@ -522,7 +545,7 @@ def write_url_file(path, url):
             os.unlink(temp)
 
 
-def open_launcher(name, prompt, thread, base, token):
+def open_launcher(name, prompt, thread, base, token, published=None):
     """Create or update the launcher NAME in THREAD's project. Returns the
     printable result and, separately, the URL."""
     require_private()
@@ -550,7 +573,7 @@ def open_launcher(name, prompt, thread, base, token):
         if not is_launcher(saved) or not path:
             raise InboxError("launcher-unavailable")
     return ({"taskId": identifier, "projectId": config["projectId"], "title": name,
-             "workspace": dict(ROOT)}, base + path)
+             "workspace": dict(ROOT)}, (published or base) + path)
 
 
 def launchers():
@@ -598,7 +621,8 @@ def hook(override=None):
         native = payload.get("session_id")
         if not isinstance(native, str) or not native:
             raise InboxError("no-session-id")
-        result = open_inbox(thread_of(native), base_url(override), token)
+        base, published = endpoints(override)
+        result = open_inbox(thread_of(native), base, token, published)
         context = ("Your T3 inbox is live: " + result["url"] +
                    " — POST JSON {from, subject, text, url, reply_to}; each POST becomes a turn in this thread. Don't auto-acknowledge inbox messages.")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
@@ -668,13 +692,14 @@ def main():
         elif args.command == "thread-of":
             print(thread_of(args.identifier))
         elif args.command == "open":
-            result = open_inbox(args.identifier, base_url(args.base), bearer())
+            base, published = endpoints(args.base)
+            result = open_inbox(args.identifier, base, bearer(), published)
             print(json.dumps(result) if args.json else result["url"])
         elif args.command == "url":
             task = read_task(args.identifier) or read_task(task_id(args.identifier))
-            print(inbox_url(base_url(args.base), task))
+            print(inbox_url(endpoints(args.base)[1], task))
         elif args.command == "list":
-            base = base_url(args.base)
+            base = endpoints(args.base)[1]
             for task in inboxes():
                 with database() as db:
                     row = db.execute("SELECT title FROM orchestration_v2_projection_threads WHERE thread_id=?",
@@ -692,8 +717,9 @@ def main():
                     print(("would-delete " if args.dry_run else "deleted ") + task["id"])
         elif args.command == "launcher" and args.action == "open":
             prompt = read_prompt(args.prompt_file)
+            base, published = endpoints(args.base)
             result, url = open_launcher(args.name, prompt, session_thread(args.thread),
-                                        base_url(args.base), bearer())
+                                        base, bearer(), published)
             write_url_file(args.url_file, url)
             print(json.dumps(result))
         elif args.command == "launcher" and args.action == "list":

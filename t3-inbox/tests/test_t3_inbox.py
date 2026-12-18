@@ -193,6 +193,57 @@ class Fixture(Base):
         self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
         self.assertEqual(cache.parent.stat().st_mode & 0o777, 0o700)
 
+    def test_hooks_origin_and_cache(self):
+        current = self.add_task()
+        backend = 'http://127.0.0.1:9'
+        with patch.dict(os.environ, T3CODE_HOST='127.0.0.1', T3CODE_PORT='9',
+                        T3CODE_HOOKS_URL='http://100.64.0.2:3773/'), \
+                patch.object(inbox.subprocess, 'run') as run:
+            self.assertEqual(inbox.endpoints(), (backend, 'http://100.64.0.2:3773'))
+            self.assertEqual(inbox.base_url(), backend)
+            run.assert_not_called()  # host and port in the env: never ask systemd
+            base, published = inbox.endpoints()
+            with patch.object(inbox, 'rpc', return_value={'task': current}) as rpc:
+                self.db.execute("UPDATE scheduled_tasks SET enabled=0")
+                self.db.commit()
+                result = inbox.open_inbox(self.thread, base, 'token', published)
+                self.assertEqual(rpc.call_args.args[0], backend)
+            self.assertTrue(result['url'].startswith(published + '/api/hooks/'))
+            with patch.object(inbox, 'rpc', return_value={'task': current}):
+                result = inbox.open_inbox(self.thread, backend, 'token', backend)
+            cache = inbox.xdg('CACHE') / (inbox.task_id(self.thread) + '.json')
+            self.assertEqual(json.loads(cache.read_text()), result)
+            self.assertEqual(inbox.endpoints('http://h:1/'), ('http://h:1', 'http://h:1'))
+        # Host and port in the env but no hooks origin: the unit's is not used.
+        with patch.dict(os.environ, {'T3CODE_HOST': '127.0.0.1', 'T3CODE_PORT': '9'}, clear=True), \
+                patch.object(inbox.subprocess, 'run') as run:
+            run.return_value.stdout = 'T3CODE_HOOKS_URL=http://100.64.0.3:3773'
+            self.assertEqual(inbox.endpoints(), (backend, backend))
+            run.assert_not_called()
+        # Outside T3: all three come from the unit.
+        with patch.dict(os.environ, {}, clear=True), patch.object(inbox.subprocess, 'run') as run:
+            run.return_value.stdout = 'T3CODE_HOST=127.0.0.1 T3CODE_PORT=9 T3CODE_HOOKS_URL=http://100.64.0.3:3773'
+            self.assertEqual(inbox.endpoints(), (backend, 'http://100.64.0.3:3773'))
+            self.assertEqual(run.call_count, 1)
+            run.return_value.stdout = 'T3CODE_HOST=127.0.0.1 T3CODE_PORT=9'
+            self.assertEqual(inbox.endpoints(), (backend, backend))
+        for bad in ('ftp://host', 'http://host/path', 'http://u:p@host', 'http://host?q=1'):
+            with patch.dict(os.environ, T3CODE_HOST='127.0.0.1', T3CODE_PORT='9', T3CODE_HOOKS_URL=bad):
+                with self.assertRaises(inbox.InboxError) as caught:
+                    inbox.endpoints()
+                self.assertEqual(caught.exception.args[0], 'invalid-hooks-origin')
+
+    def test_launcher_publishes_hooks_origin(self):
+        saved = {'id': None, 'threadId': None, 'title': 'ops', 'webhook': {'path': '/api/hooks/L/tok'},
+                 'schedule': {'type': 'webhook', 'filters': [inbox.TEXT_FILTER]}}
+        with patch.object(inbox, 'rpc') as rpc, patch.object(inbox, 'is_launcher', return_value=True), \
+                patch.object(inbox, 'read_task', return_value=None):
+            rpc.side_effect = lambda base, token, method, payload: {'task': {**saved, 'id': payload['id']}}
+            _, url = inbox.open_launcher('ops', 'prompt', self.thread, 'http://127.0.0.1:9', 'token',
+                                         'http://100.64.0.2:3773')
+            self.assertEqual(rpc.call_args.args[0], 'http://127.0.0.1:9')
+        self.assertEqual(url, 'http://100.64.0.2:3773/api/hooks/L/tok')
+
     def test_open_idempotence_and_model_runtime_interaction_drift(self):
         current = self.add_task()
         base = 'http://localhost:9'
