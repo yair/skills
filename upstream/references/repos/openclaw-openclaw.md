@@ -17,7 +17,7 @@ sources win over this digest.
 | Filing account | `yair`. zops@enya has no `gh` login: its only token is a notifications-only PAT, so it reads but can't write. It drafts; Yair, or a session he names on a host that can write (zhizi), posts the draft verbatim after his go-ahead |
 | Drafts | a Markdown file in zeresh-ops `reference/` (e.g. `oc-issue-88312-rootcause-comment.md`), with an HTML comment at the top saying where it goes, or the task comment |
 | Following | the follow list is Yair's GitHub subscriptions (anything he filed or commented on). zeresh-ops' ops-desk poller (`scripts/oc-upstream-poll.sh`, a wrapper around t3-inbox's `helpers/gh-watch`) wakes its ops-desk T3 thread on new activity and on each new stable release |
-| Related upstream | openai/codex (the Codex runtime OpenClaw drives); the same rules apply there, with its own templates |
+| Related upstream | openai/codex (the Codex runtime OpenClaw drives) is also zeresh-ops' to follow, and the same filing practice applies there: drafts through Yair, regression reports built as in step 1 below. Its rules are its own: read its `CONTRIBUTING.md`, issue forms and PR template; nothing else in this profile applies to it |
 
 ## 1. Problem first
 

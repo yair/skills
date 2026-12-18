@@ -31,7 +31,7 @@ comment rules are adapted from `file-pr`, `babysit-pr` and
 | Repository | Profile |
 |---|---|
 | pingdotgg/t3code | [`references/repos/pingdotgg-t3code.md`](references/repos/pingdotgg-t3code.md), its rules digest, and the dev-server tools in `scripts/t3code/` |
-| openclaw/openclaw (and openai/codex) | [`references/repos/openclaw-openclaw.md`](references/repos/openclaw-openclaw.md) |
+| openclaw/openclaw | [`references/repos/openclaw-openclaw.md`](references/repos/openclaw-openclaw.md) (which also says how openai/codex differs) |
 
 Read the profile first; it wins over this file where they differ. With no
 profile, read the project's `CONTRIBUTING.md`, issue forms, PR template,
@@ -83,7 +83,10 @@ part of that task.
 
 ## 2. Fix
 
-- Branch `fix/<slug>` from fresh upstream main, push only to the fork
+- Find the base PRs target: the profile or `CONTRIBUTING.md` names it, else
+  the default branch (`gh repo view OWNER/REPO --json defaultBranchRef --jq
+  .defaultBranchRef.name`). BASE below means that branch.
+- Branch `fix/<slug>` from fresh upstream BASE, push only to the fork
   remote, never to upstream.
 - One underlying problem per PR. Count defects, not issues: a useful
   adjacent fix is a second PR.
@@ -132,7 +135,7 @@ skill instead.
   Then the attribution line if the harness has one.
 - Open a ready PR, not a draft, so the review bots run, unless the project
   says otherwise. If `gh pr create` fails on the GraphQL rate limit, use REST:
-  `gh api repos/OWNER/REPO/pulls -f title=… -f head=yair:<branch> -f base=main -F body=@<file>`.
+  `gh api repos/OWNER/REPO/pulls -f title=… -f head=yair:<branch> -f base=BASE -F body=@<file>`.
 - In T3, run `link_pull_request` on the PR URL at once.
 - If a related or competing PR exists, comment there (step 5) with a short
   table of how the two differ, and who rebases if both land.
@@ -152,7 +155,9 @@ reply itself below it:
 - That covers issue and PR comments, inline review comments, replies to bots
   and reviewers, and the reason given before resolving or dismissing a
   finding. It doesn't cover PR or issue bodies or commit messages (they end
-  with the model line instead), or text Yair asks to post verbatim.
+  with the model line instead), or text Yair wrote himself and asks to post
+  verbatim. A draft an agent wrote keeps the note, even once Yair has
+  approved it.
 - `<model>` follows the same naming rule as the model line. One note per
   comment: no second attribution, heading, rule or signature.
 - Lead with the conclusion, cite the code, check or reproduction, keep it
@@ -168,9 +173,19 @@ reply itself below it:
   - In T3: handle the current checks and comments, then `watch_pull_request`
     and end the turn. `unwatch_pull_request` before handing back, blocking or
     asking Yair a question.
-  - Outside T3: `scripts/pr-wait <pr> [--repo OWNER/REPO] [--until ready|green|any-change]`
-    (exit 0 ready or merged, 1 needs action, 2 bad input), from this skill's
-    directory.
+  - Outside T3: `scripts/pr-wait`, from this skill's directory. Always give
+    the full PR URL (or `--repo OWNER/REPO`): with a bare number it takes the
+    repository from the current checkout, which may be this skills repo.
+    Pick `--until` for what the project runs:
+    - `ready` (the default) also waits for a Greptile or Macroscope review of
+      the head and no unresolved threads, so use it only where one of those
+      bots reviews PRs;
+    - `green` waits for the required checks (all checks when none are
+      required), for projects with CI but neither bot;
+    - `any-change` stops at the first event, for projects with no CI at all.
+    It exits 0 when the chosen condition holds or the PR merged, 1 when it
+    can't hold without action (a failed check, a conflict, a closed PR, or
+    `ready` blocked by threads or `BEHIND`), and 2 on bad input.
   - An issue with no PR, or a long wait for a release: t3-inbox's
     `helpers/gh-watch` wakes the thread on GitHub activity.
   - A wake that needs nothing ends the turn silently.
@@ -186,7 +201,7 @@ reply itself below it:
   numbers (test counts and the like) current.
 - **Size:** prefer deleting or narrowing code. If review fixes start to grow
   the PR meaningfully, stop and ask Yair.
-- **Rebase** onto fresh upstream main when GitHub reports a conflict
+- **Rebase** onto fresh upstream BASE when GitHub reports a conflict
   (`DIRTY`), when it reports `BEHIND` and the project requires an up-to-date
   branch, or when new base commits touch this PR's files. `watch_pull_request`
   reports conflicts but not `BEHIND`, so fetch and check before calling the
