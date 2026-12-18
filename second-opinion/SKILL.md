@@ -1,6 +1,6 @@
 ---
 name: second-opinion
-description: Ask other models for independent opinions on a decision, plan, design, research question or stuck diagnosis, then verify and weigh their answers before reporting. Runs a small read-only panel (by default Fable, Opus and the top Codex model, minus whichever one is asking) in parallel with the same neutral brief, and returns where they agree, where they split and what the asking agent recommends. Use when the user says "second opinion", "council", "ask the other models", "what would Fable/Opus/Codex say", "sanity-check this plan" or "am I missing something", or on your own before an expensive or hard-to-reverse choice when you are unsure. Not for reviewing diffs: Engine review covers those.
+description: Ask other models for independent opinions on a decision, plan, design, research question or stuck diagnosis, then verify and weigh their answers before reporting. Runs a small read-only panel (by default Fable, Opus and the top Codex model, minus whichever one is asking) in parallel with the same neutral brief, and returns where they agree, where they split and what the asking agent recommends. Use when the user says "second opinion", "council", "ask the other models", "what would Fable/Opus/Codex say", "sanity-check this plan" or "am I missing something", or on your own before an expensive or hard-to-reverse choice when you are unsure. Not for reviewing diffs, which Engine review covers.
 ---
 
 # Second opinion
@@ -35,6 +35,10 @@ the catalog moves). Default panel, three opinions:
 - **The top Codex model** (`gpt-6.3-astra` today), reasoningEffort high.
 
 Fable and Opus count as separate opinions: same provider, different models.
+
+Outside T3 there is no catalog to read: use the ids above, and if a CLI rejects
+one, say so and run the rest rather than guess a replacement.
+
 Leave out the model you are running on, since your own view is already in the
 thread, and give its seat to the next Codex model (`gpt-6.2-sol` today). That
 keeps three opinions with both Claude and Codex on the panel, whoever asks. Any
