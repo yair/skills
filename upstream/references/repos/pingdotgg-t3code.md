@@ -1,27 +1,15 @@
----
-name: t3code-upstream
-description: >
-  Contribute to upstream T3 Code (pingdotgg/t3code) from Yair's fork. Covers
-  checking that the issue is triaged, branching, fixing in the repo's idiom,
-  focused checks, live before/after evidence from an isolated dev server
-  running inside the live T3, optional replay against real thread data,
-  adversarial review, a PR that follows their template, and babysitting the
-  bots, rebases and related PRs afterwards. Use when asked to fix a T3 Code
-  bug upstream, open, update or rebase a T3 PR, comment on a T3 issue or PR,
-  or watch one. Not for running or configuring T3 on our machines; for that,
-  see docs/t3code.md in the zhizi repo.
----
-
-# t3code-upstream — getting a fix into pingdotgg/t3code
+# Profile: pingdotgg/t3code (T3 Code)
 
 T3 Code is Yair's main agent interface, so its bugs are worth fixing upstream.
 Upstream accepts few outside PRs and triages them strictly. A PR that breaks
-their rules is closed, however good the code. This skill is the route that
-produced PR #20861 (issue #10553). It also covers the mistakes made along the
-way.
+their rules is closed, however good the code. This profile is the route that
+produced PR #20861 (issue #10553), and covers the mistakes made along the way.
+It was the `t3code-upstream` skill until 2026-12-18.
 
-Read [`references/upstream-rules.md`](references/upstream-rules.md) first, and
-run the diff command at its top: upstream rules change between releases.
+Read [`pingdotgg-t3code-rules.md`](pingdotgg-t3code-rules.md) first, and run
+the diff command at its top: upstream rules change between releases. Not for
+running or configuring T3 on our machines; for that, see docs/t3code.md in the
+zhizi repo.
 
 ## Where things are
 
@@ -32,37 +20,21 @@ run the diff command at its top: upstream rules change between releases.
 | Branch | `fix/<slug>` from fresh `origin/main` |
 | PR body draft | `~/w/t3code/.git/PR_BODY_<issue>.md`. Keep it there, edit it, `gh pr edit --body-file` |
 | Evidence | orphan branch `evidence/pr-<issue>-<slug>` on the fork; embed via `https://raw.githubusercontent.com/yair/t3code/<sha>/<file>.png`, pinned to the commit SHA |
-| Scripts | `S=~/w/skills/t3code-upstream/scripts`: `$S/t3dev`, `$S/shot.mjs`, `$S/beforeafter`, `$S/lintdiff`. Call them by that absolute path; they are not in the checkout |
+| Scripts | `S=~/w/skills/upstream/scripts/t3code`: `$S/t3dev`, `$S/shot.mjs`, `$S/beforeafter`, `$S/lintdiff`. Call them by that absolute path; they are not in the checkout |
 | Live T3 | the `t3code.service` user unit on zhizi, version under `~/.t3/runtime/versions/`. Don't touch it |
+| Engine | genius `zhizi-admin`; one task per upstream PR |
 
-## Tracking and approval
+## 1. Problem first
 
-All T3 work belongs to the `zhizi-admin` genius. File one engine task per
-upstream PR (`engine task new --genius zhizi-admin --execution-mode
-interactive --by zhizi-admin …`) and claim it. Its approval boundary:
-**anything published needs Yair's go-ahead**. That covers pushing to the
-fork, opening or editing a PR, and commenting on issues or PRs. Engine does not
-land this work, because upstream decides the merge. Close the task when the PR
-merges or is closed, and note the outcome on it.
-
-## Procedure
-
-### 1. Establish the problem
-
-- Read the whole issue, every comment included. Later comments often add
-  cases the first proposed fix misses.
 - It must be triaged: the `via-triage` label plus a maintainer's triage
   comment. Save that comment's URL for Scope and approval. If there's no
   issue, write one first, with a minimal repro using made-up paths.
-- Look for competing work: `gh pr list -R pingdotgg/t3code --search "<terms>"`,
-  and the issue's cross-references (`gh api
-  repos/pingdotgg/t3code/issues/<n>/timeline`). If a fix is already merged
-  but not yet released, say so instead of duplicating it. Compare
-  `git tag --contains <sha>` with the version Yair runs.
 - If the triage suggested an approach you're not taking, you need a reason
   you can state in one paragraph.
+- Yair's install trails main. Compare `git tag --contains <sha>` with the
+  version under `~/.t3/runtime/versions/`.
 
-### 2. Implement
+## 2. Fix
 
 Branch from fresh `origin/main` and run `pnpm install`. Follow the
 surrounding code, and the rules digest for React Compiler, comments and
@@ -75,7 +47,7 @@ comment there explains why, and #20861 first got this wrong.
 A change that affects both web and mobile needs both, or the PR has to say
 why one is out of scope.
 
-### 3. Focused checks
+### Focused checks
 
 Run them in this order, and don't repeat a passing check until the code changes:
 
@@ -97,7 +69,7 @@ the base's version of the code under test (`git checkout origin/main -- <file>`)
 rerun, then `git checkout HEAD -- <file>`. Report it as pre-existing only if it
 fails there too.
 
-### 4. Live evidence
+### Live evidence
 
 UI changes need before/after screenshots. Get them from a dev server with
 throwaway state and dummy fixtures, never from Yair's live install or real
@@ -133,7 +105,7 @@ paths.
    start launched, including children that outlive the runner. Then restore `apps/web/src/routeTree.gen.ts`, which the dev
    server rewrites, and never `git commit -a` while it's modified.
 
-### 5. Real-data replay (optional, private)
+### Real-data replay (optional, private)
 
 If the bug is about how real threads render, run the change over Yair's own
 history. Snapshot the database with SQLite's backup, which includes the WAL
@@ -142,20 +114,17 @@ history. Snapshot the database with SQLite's backup, which includes the WAL
 The frozen V1 `state.sqlite` holds threads from before 0.1.0. Open the copy
 read-only and count outcomes: fixed, unchanged, regressed, moved from one
 existing file to another. Count the change's raw proposals as well as its
-final behaviour, or a safety gate in the replay hides the cases it blocks. `references/examples/replay-file-links.ts` is the
+final behaviour, or a safety gate in the replay hides the cases it blocks.
+[`../examples/replay-file-links.ts`](../examples/replay-file-links.ts) is the
 example from #20861. In the PR, report only counts. **Delete the copy** when
 you're done, and say that you did.
 
-### 6. Adversarial review
+## 3. Adversarial review
 
-Before publishing, have the other lineage attack it. In T3, use
-`delegate_task` to Codex with GPT-6.1-Sol; elsewhere, use `~/.local/bin/codex-run`.
-Give it the issue, the diff, the evidence, and the instruction to find
-concrete failing inputs. Fix what holds up, and list what changed in the PR's
-Verification section. Last time this found the most important design flaw:
-a working link could silently move to another file.
+Last time this found the most important design flaw: a working link could
+silently move to another file.
 
-### 7. Publish (after Yair's go-ahead)
+## 4. Publish
 
 - Squash into one commit. The title is a plain-language conventional commit
   describing the outcome. The body says why, ends with `Fixes #<n>` and the
@@ -172,31 +141,16 @@ a working link could silently move to another file.
   then check that every `raw.githubusercontent` URL returns 200. Push the code
   branch with `git push fork`, then `gh pr create -R pingdotgg/t3code --head
   yair:<branch> --body-file …`.
-- In T3: run `link_pull_request` on the PR URL immediately. If there's a
-  related or competing PR, comment there with a short table of how the two
-  differ, and say who rebases if both land.
 
-### 8. Babysit
+## 5. Babysit
 
-- In T3, run `watch_pull_request` and end the turn. It wakes you on checks,
-  comments and conflicts. Run `unwatch_pull_request` before handing back.
 - `action_required` on every workflow means a maintainer has to approve CI
   for a fork PR. Nothing failed. Say so and wait.
-- Bot findings (Macroscope, CodeRabbit): check each one against the source.
-  Fix the real ones in a new commit, not a force-push, so reviewers can see
-  the delta. Reply on each thread with the commit SHA and what changed, and
-  explain why when you take a different route. Dismiss false positives with a
-  reason. Keep the PR body's numbers current (test counts, etc.).
-- Rebase onto fresh `origin/main` as soon as a wake reports a conflict, without
-  waiting for a maintainer: a maintainer who does look should find the PR
-  mergeable. In conflicted files that upstream has reworked, take theirs
-  (`git checkout --ours` during a rebase) and re-apply your change by meaning,
-  rather than merging hunk by hunk. Then rerun all of §3 and a quick live
-  check.
+- Bots: Macroscope posts Correctness and Approvability checks and inline
+  findings; CodeRabbit runs on some PRs.
+- After a rebase, rerun all the focused checks and a quick live check.
 - A maintainer may take the PR over and rebuild it on main themselves.
-  #20861 was taken over to be rebuilt as a stack, with credit. From then
-  on, stop rebasing and pushing. Check their plan against the PR's cases, and
-  say so if a case would be lost. Close the engine task when they close the PR.
+  #20861 was taken over to be rebuilt as a stack, with credit.
 
 ## Gotchas
 
@@ -214,15 +168,9 @@ a working link could silently move to another file.
   dotfiles shared by every machine, and an edit there pages each host's
   updater until someone merges it. If a tool must be on PATH, set it in
   the command and tell Yair.
-- Yair's install trails main. Before calling something a bug, check whether
-  main has already fixed it: find the fixing commit and run
-  `git tag --contains`.
 - Web's `pnpm test` includes a browser project that needs Playwright's
   headless Chromium. If it fails with "Executable doesn't exist", run
   `pnpm exec playwright install chromium-headless-shell` in `apps/web` (it
   writes only to `~/.cache/ms-playwright`). Running `vp test run` from the
   repo root runs browser suites without a browser, and they fail by the
   hundred; use each package's `pnpm test`.
-- Personal data stays out of anything published: no real paths, thread
-  contents or client names. Use made-up paths in the PR and fixtures in
-  screenshots.

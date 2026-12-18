@@ -117,7 +117,7 @@ don't run closeout and don't settle it.
    the issues it opened, each with a one-line reason. When ours yields to a
    teammate's open PR, leave the shared issue open for theirs, and propose
    a comment on their PR linking ours. Follow the repository's comment
-   conventions (`t3code-upstream` for pingdotgg/t3code).
+   conventions (the `upstream` skill and its repository profiles).
 3. **Brain.** Close the thread's obsolete todos:
    `brain update ID --status done --body "<old body> Dropped: <reason>"`,
    after checking the id is a todo this thread created.
