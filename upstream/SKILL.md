@@ -78,8 +78,13 @@ part of that task.
 - **Filing an issue:** use their issue form. Make it decision-ready: what
   fails and the impact, a minimal repro with made-up paths, expected against
   actual, versions (a bisect if you have one), what you ruled out, the
-  workaround if any, possible directions, and an offer to implement. Lead
-  with the conclusion. The body ends with the model-and-harness line (step 4).
+  workaround if any, and an offer to implement. Lead with the conclusion.
+  Decision-ready means a maintainer can choose a fix from the report alone:
+  link the related issues and PRs, point at the code with line links into
+  current BASE pinned to a commit, and name two or three fix shapes with
+  their trade-offs and the one we'd pick. Observations from our own
+  deployment are worth including: a live reproduction is often what
+  maintainers lack. The body ends with the model-and-harness line (step 4).
 
 ## 2. Fix
 

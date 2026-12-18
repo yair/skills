@@ -16,10 +16,22 @@ sources win over this digest.
 | Engine | genius `zeresh-ops` (zops@enya) for OpenClaw and its Codex runtime |
 | Filing account | `yair`. zops@enya has no `gh` login: its only token is a notifications-only PAT, so it reads but can't write. It drafts; Yair, or a session he names on a host that can write (zhizi), posts the draft verbatim after his go-ahead |
 | Drafts | a Markdown file in zeresh-ops `reference/` (e.g. `oc-issue-88312-rootcause-comment.md`), with an HTML comment at the top saying where it goes, or the task comment |
-| Following | the follow list is Yair's GitHub subscriptions (anything he filed or commented on). zeresh-ops' ops-desk poller (`scripts/oc-upstream-poll.sh`, a wrapper around t3-inbox's `helpers/gh-watch`) wakes its ops-desk T3 thread on new activity and on each new stable release |
+| Following | the follow list is Yair's GitHub subscriptions (anything he filed or commented on). zeresh-ops' ops-desk poller (`scripts/oc-upstream-poll.sh`, a wrapper around t3-inbox's `helpers/gh-watch`) wakes its ops-desk T3 thread on new activity and on each new stable release. To follow something new, Yair's account subscribes to it (a publication, so it needs his go-ahead); the recipe is in zeresh-ops `reference/upstream.md`, "The desk" |
 | Related upstream | openai/codex (the Codex runtime OpenClaw drives) is also zeresh-ops' to follow, and the same filing practice applies there: drafts through Yair, regression reports built as in step 1 below. Its rules are its own: read its `CONTRIBUTING.md`, issue forms and PR template; nothing else in this profile applies to it |
 
 ## 1. Problem first
+
+- Why reports must be decision-ready here: the bottleneck is maintainers'
+  product decisions, not code. In October 2026 the open issues held about
+  3,000 labelled `clawsweeper:needs-product-decision` and 2,700
+  `needs-maintainer-review`, against about 260 whose fix shape was clear.
+  `needs-live-repro` is common too, so our deployment's observations
+  (versions, logs, what a swap of versions changed) are worth more than
+  code reading.
+- If an issue we filed gets no maintainer reply, we pick the fix shape and
+  open the PR ourselves (Yair, 2026-10-12, on #169927, as zeresh-ops
+  records it). Set the deadline on the Engine task when filing. The PR still
+  needs Yair's go-ahead to publish, like anything else.
 
 - Routing (CONTRIBUTING): a bug or regression → the Bug report form (repro
   steps, expected vs actual, version, OS, model/provider route when relevant,
@@ -34,7 +46,9 @@ sources win over this digest.
 - A regression report that gets acted on carries a version bisect done by
   swapping versions on the same machine against the same state, what was
   ruled out, the workaround that restored service, and possible directions,
-  and offers to share the scripts. #88312's root-cause comment is the model.
+  and offers to share the scripts. #88312 is the model: the report is
+  `reference/oc-issue-5.27-regression-draft.md` and the root-cause comment
+  `reference/oc-issue-88312-rootcause-comment.md`, both in yair/zeresh-ops.
 - No refactor-only PRs, and no test or CI PRs for failures already red on
   main CI.
 
