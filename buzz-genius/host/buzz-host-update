@@ -266,9 +266,11 @@ def sprig_gone(c, state, have):
 
 
 def skew(relay, sprig):
-    """How far the installed sprig is from the relay, for the record. sprig-latest
-    is rolling (only the newest build can be downloaded), so the build taken when
-    the relay moves is usually a few commits ahead of it; never behind."""
+    """How far the installed sprig is from the relay, for the record. While
+    sprig-latest was published it was rolling (only the newest build could be
+    downloaded), so the build taken when the relay moved was usually a few
+    commits ahead of it. Since Block stopped publishing sprig, the installed
+    build stays put and falls further behind each time the relay moves."""
     if relay == sprig:
         return f"sprig and relay at the same commit {relay[:7]}"
     try:
