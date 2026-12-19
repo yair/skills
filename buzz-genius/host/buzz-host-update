@@ -34,6 +34,15 @@ relay; the skew is logged and kept in the state file. While a configured URL
 does not answer with a commit, the installed sprig stays. Without
 RELAY_REVISION_URL, sprig follows sprig-latest.
 
+Block stopped publishing sprig: block/buzz cf61b4f (2026-12-10, PR #10347)
+removed the agent crates, and sprig-latest has answered 404 since
+(task f01a4c52). A 404 there is therefore not a failure: the installed sprig
+stays, the owner hears it once (state `sprig_discontinued`), the run goes on
+to the adapter and the pair, and the skew to the still-moving relay is
+recomputed whenever the relay's commit changes. Should sprig-latest come back,
+the updater follows it again by itself. Without an installed sprig there is
+nothing to keep, so a first install still fails.
+
 The harness and the adapter must agree on the ACP handshake, and today they
 do not on their own: sprig sends a version-2 initialize with version-1 field
 names, which every adapter on @agentclientprotocol/sdk >= 2.0 (codex-acp
@@ -62,7 +71,7 @@ root, restarts no agents and sends no mail; BUZZ_HOST_TEST_FAIL=<component>
 makes that component's smoke check fail, to exercise the rollback
 (`pair` fails the harness/adapter check alone).
 """
-import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
+import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request
 
 TEST = os.environ.get("BUZZ_HOST_TEST_ROOT", "")
 CONF = TEST + "/etc/buzz-agents/host.conf"
@@ -199,8 +208,15 @@ def relay_revision(c):
 def sprig_plan(c, state):
     """-> (reason, action, relay revision); action None (no change) or 'latest'."""
     asset = f"sprig-{c['SPRIG_TARGET']}.tar.gz"
-    up = get(f"https://github.com/{REPO}/releases/download/sprig-latest/{asset}.sha256", raw=True).decode().split()[0]
     have = current("sprig")
+    try:
+        up = get(f"https://github.com/{REPO}/releases/download/sprig-latest/{asset}.sha256", raw=True).decode().split()[0]
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        return sprig_gone(c, state, have)
+    if "sprig_discontinued" in state and not DRY:
+        log(f"sprig: sprig-latest is published again (gone since {state.pop('sprig_discontinued')})")
     rev, why = relay_revision(c)
     if have and up == state.get("sprig_tarball_sha256"):
         if rev and rev != state.get("sprig_relay_revision") and not DRY:
@@ -219,6 +235,37 @@ def sprig_plan(c, state):
         return f"relay revision unavailable ({why}); sprig {have} stays until it answers", None, None
     return f"relay revision {'unavailable' if c['RELAY_REVISION_URL'] else 'not configured'} ({why}); " \
            + ("first install from sprig-latest" if not have else "following sprig-latest"), "latest", None
+
+
+def sprig_gone(c, state, have):
+    """sprig-latest answers 404: Block no longer publishes sprig (block/buzz
+    cf61b4f removed the agent crates; no release ships them). Keep the
+    installed sprig, say so once, and keep the skew to the relay current, as
+    the relay goes on moving without it. -> sprig_plan's (reason, None, None)."""
+    if not have:
+        raise RuntimeError("sprig-latest is gone upstream (HTTP 404) and no sprig is installed here, "
+                           "so there is nothing to install or keep; Block stopped publishing sprig in "
+                           f"{REPO} cf61b4f (2026-12-10)")
+    reason = f"sprig-latest is gone upstream (HTTP 404; Block stopped publishing sprig); sprig {have} stays"
+    if DRY:
+        return reason, None, None
+    if "sprig_discontinued" not in state:
+        state["sprig_discontinued"] = time.strftime("%Y-%m-%d")
+        notify(f"Buzz on {os.uname().nodename}: sprig is no longer published; keeping sprig {have}",
+               f"{REPO}'s sprig-latest release answers 404. Block removed the agent crates in "
+               f"{REPO} cf61b4f (2026-12-10, PR #10347) and no release ships them any more.\n\n"
+               f"sprig {have} stays installed and the agents keep running on it. buzz-host-update "
+               "goes on updating and checking the Codex adapter, and follows sprig-latest again "
+               "by itself should it come back. This is said once; the state file keeps "
+               "`sprig_discontinued` and, as the relay moves on, `sprig_skew`.\n")
+    rev, _ = relay_revision(c)
+    commit = state.get("sprig_commit")
+    if rev and commit and rev != state.get("sprig_skew_relay"):
+        state["sprig_skew"] = skew(rev, commit)
+        if ": unknown (" not in state["sprig_skew"]:
+            state["sprig_skew_relay"] = rev  # measured; an unanswered compare is tried again next run
+        log(f"sprig: {state['sprig_skew']}")
+    return reason, None, None
 
 
 def skew(relay, sprig):
@@ -506,6 +553,7 @@ def upgrade(comp, c, state):
         if rev:
             state["sprig_relay_revision"] = rev
             state["sprig_skew"] = skew(rev, commit)
+            state["sprig_skew_relay"] = rev
             log(f"sprig: {state['sprig_skew']}")
     prune(comp, keep, previous)
 

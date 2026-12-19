@@ -4,7 +4,8 @@
 
 # The relay's running source commit, published by the relay host as one line
 # (40 hex + newline). sprig is upgraded when it changes; while it is unset or
-# does not answer with a commit, sprig follows sprig-latest.
+# does not answer with a commit, sprig follows sprig-latest. (Block stopped
+# publishing sprig-latest on 2026-12-10; the installed sprig then stays.)
 #RELAY_REVISION_URL=https://relay.example.org/.well-known/buzz-relay-revision
 
 # Who hears about failed upgrades, rollbacks and agents systemd gave up on

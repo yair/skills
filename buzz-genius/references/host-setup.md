@@ -77,6 +77,14 @@ fails:
   logged and kept in the state file. While a configured URL does not answer
   with a commit, the installed sprig stays; without the URL, sprig follows
   sprig-latest.
+  **Block no longer publishes sprig** (block/buzz cf61b4f, 2026-12-10,
+  removed the agent crates; task f01a4c52). Since then sprig-latest answers
+  404, and the updater keeps the installed sprig, says so once
+  (`sprig_discontinued` in the state file), still updates and checks the
+  adapter, and records the growing skew to the relay as `sprig_skew` each
+  time the relay's commit changes. A host with no sprig installed has nothing
+  to keep, so its first install fails. Should sprig-latest come back, it is
+  followed again without a change here.
   Running agents are restarted onto it once idle (no adapter process in the
   service's cgroup), waiting up to `IDLE_WAIT_MINUTES`; a restart interrupts
   turns and replays at most 15 minutes of missed mentions.
@@ -99,7 +107,7 @@ fails:
   three-failing-runs alert.
 - **Notifications on failure only**: an install that failed verification, a
   rollback, a pair that stopped initializing, three consecutive failing runs,
-  or an agent systemd gave up on
+  or an agent systemd gave up on; and once, the day sprig-latest is found gone
   (`OnFailure=buzz-notify@`). `host.conf` sets the channel: `NOTIFY_CMD`
   (the host's own notifier) or `NOTIFY_MAILTO` (local SMTP).
 

@@ -2,9 +2,12 @@
 
 Buzz's headless harness is **sprig**: one static binary that answers as
 `buzz-acp` (the harness), `buzz-agent` and `buzz-dev-mcp`, chosen by `argv[0]`.
-Block publishes a rolling Linux build, `sprig-latest`, tracking Buzz's main
+Block published a rolling Linux build, `sprig-latest`, tracking Buzz's main
 branch, with a `.sha256` per tarball and a `sprig.json` (source commit,
 per-binary sha256). It runs as a plain process; no Kubernetes needed.
+Block stopped on 2026-12-10 (block/buzz cf61b4f removed the agent crates), so
+the kit's hosts keep the last build they installed; a new host has none to
+install (`host-setup.md`, task f01a4c52).
 
 ## What the harness does
 
