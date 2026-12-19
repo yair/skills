@@ -208,6 +208,13 @@ class Kit(unittest.TestCase):
         self.assertEqual(self.u.main(), 1)
         self.assertIn("has local changes", self.sent[0][1])
 
+    def test_a_source_not_owned_by_root_is_refused(self):
+        from unittest import mock
+        with mock.patch("os.geteuid", return_value=os.getuid() + 1):  # the clone's owner is now someone else
+            self.assertEqual(self.u.main(), 1)
+        self.assertIn("is not owned by root", self.sent[0][1])
+        self.assertEqual(self.installed(), self.first)
+
     def test_a_source_writable_by_others_is_refused(self):
         os.chmod(self.u.KIT_SRC + "/buzz-genius/host", 0o777)
         self.assertEqual(self.u.main(), 1)
