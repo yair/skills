@@ -505,7 +505,7 @@ def kit_source_problem(c):
     root): every entry owned by it and writable by nobody else, fetching from
     the configured URL, and exactly as committed."""
     if not os.path.isdir(f"{KIT_SRC}/.git"):
-        return f"{KIT_SRC} is missing (buzz-host-install creates it)"
+        return f"{KIT_SRC} is missing (references/host-setup.md, Install: clone it as root and install from it)"
     owner = os.geteuid() if TEST else 0
     for top, dirs, files in os.walk(KIT_SRC):
         for path in [top] + [os.path.join(top, n) for n in dirs + files]:
