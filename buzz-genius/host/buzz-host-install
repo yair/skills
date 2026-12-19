@@ -25,8 +25,15 @@ set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 skill=$(dirname "$here")
 check=0; [ "${1:-}" = --check ] && check=1
-kit_source=/var/lib/buzz-host/kit-source
-kit_stamp=/usr/local/lib/buzz/kit.json
+
+# BUZZ_HOST_TEST_ROOT=<dir>, as for buzz-host-update: every path under <dir>,
+# no root needed, files owned by whoever runs it, no systemctl. buzz-host-update
+# runs this under its own test root, so a test run exercises the real install.
+T=${BUZZ_HOST_TEST_ROOT:-}
+if [ -n "$T" ]; then own=(); owner="$(id -un):$(id -gn)"; else own=(-o root -g root); owner=root:root; fi
+kit_source=$T/var/lib/buzz-host/kit-source
+kit_stamp=$T/usr/local/lib/buzz/kit.json
+conf=$T/etc/buzz-agents/host.conf
 
 # mode | source (relative to the skill) | destination
 manifest="
@@ -48,11 +55,14 @@ manifest="
 0644|host/systemd/codex-log-trim@.service|/etc/systemd/system/codex-log-trim@.service
 0644|host/systemd/codex-log-trim@.timer|/etc/systemd/system/codex-log-trim@.timer
 "
+# A rollback (buzz-host-update reinstalling an earlier commit) uses that
+# commit's manifest, so a destination a later commit added stays behind,
+# unused by the older kit. Keep additions harmless when left over.
 
 # Before 2026-10-03 the launcher was /usr/local/bin/buzz-agent, which on PATH
 # hid Block's own buzz-agent (the desktop .deb's, in /usr/bin). Recognise the
 # kit's copy by its header; never touch a buzz-agent that is not ours.
-old_launcher=/usr/local/bin/buzz-agent
+old_launcher=$T/usr/local/bin/buzz-agent
 kit_old_launcher() { [ -f "$old_launcher" ] && [ ! -L "$old_launcher" ] &&
   sed -n 2p "$old_launcher" | grep -q '^# buzz-agent <genius> — run one genius as a native agent'; }
 
@@ -60,23 +70,26 @@ if [ "$check" = 1 ]; then
   drift=0
   while IFS='|' read -r mode src dst; do
     [ -n "$src" ] || continue
+    dst=$T$dst
     if ! cmp -s "$skill/$src" "$dst"; then echo "DIFFERS $dst"; drift=1
-    elif [ "$(stat -c '%a %U:%G' "$dst")" != "${mode#0} root:root" ]; then echo "MODE    $dst ($(stat -c '%a %U:%G' "$dst"))"; drift=1
+    elif [ "$(stat -c '%a %U:%G' "$dst")" != "${mode#0} $owner" ]; then echo "MODE    $dst ($(stat -c '%a %U:%G' "$dst"))"; drift=1
     else echo "ok      $dst"; fi
   done <<<"$manifest"
-  for d in /etc/buzz-agents; do
-    [ "$(stat -c '%a %U' "$d" 2>/dev/null)" = "755 root" ] && echo "ok      $d/" || { echo "MISSING $d/ (0755 root)"; drift=1; }
+  for d in "$T/etc/buzz-agents"; do
+    [ "$(stat -c '%a %U' "$d" 2>/dev/null)" = "755 ${owner%%:*}" ] && echo "ok      $d/" || { echo "MISSING $d/ (0755 ${owner%%:*})"; drift=1; }
   done
   if kit_old_launcher; then echo "STALE   $old_launcher (the kit's launcher under its old name; rerun install)"; drift=1; fi
-  [ -f /etc/buzz-agents/host.conf ] && echo "ok      /etc/buzz-agents/host.conf" || { echo "MISSING /etc/buzz-agents/host.conf"; drift=1; }
-  systemctl is-enabled --quiet buzz-host-update.timer && echo "ok      buzz-host-update.timer enabled" || { echo "OFF     buzz-host-update.timer"; drift=1; }
-  [ "$(stat -c %U "$kit_source/.git" 2>/dev/null)" = root ] && echo "ok      $kit_source/ (kit source)" ||
-    { echo "MISSING $kit_source/ (the root-owned clone kit updates come from; rerun install)"; drift=1; }
+  [ -f "$conf" ] && echo "ok      $conf" || { echo "MISSING $conf"; drift=1; }
+  if [ -z "$T" ]; then
+    systemctl is-enabled --quiet buzz-host-update.timer && echo "ok      buzz-host-update.timer enabled" || { echo "OFF     buzz-host-update.timer"; drift=1; }
+  fi
+  [ "$(stat -c %U "$kit_source/.git" 2>/dev/null)" = "${owner%%:*}" ] && echo "ok      $kit_source/ (kit source)" ||
+    { echo "MISSING $kit_source/ (the root-owned clone kit updates come from; references/host-setup.md, Install)"; drift=1; }
   [ -f "$kit_stamp" ] && echo "ok      $kit_stamp" || { echo "MISSING $kit_stamp (what is installed; rerun install)"; drift=1; }
   exit "$drift"
 fi
 
-[ "$(id -u)" -eq 0 ] || { echo "buzz-host-install must run as root (or --check)" >&2; exit 77; }
+[ "$(id -u)" -eq 0 ] || [ -n "$T" ] || { echo "buzz-host-install must run as root (or --check)" >&2; exit 77; }
 for t in python3 node npm sqlite3 curl git; do
   command -v "$t" >/dev/null || { echo "missing prerequisite: $t" >&2; exit 1; }
 done
@@ -95,33 +108,36 @@ while IFS='|' read -r mode src dst; do
 done <<<"$manifest"
 
 # --- stage beside each destination, then rename into place ---
-install -d -m 0755 -o root -g root /usr/local/libexec
 while IFS='|' read -r mode src dst; do
   [ -n "$src" ] || continue
-  install -m "$mode" -o root -g root "$skill/$src" "$(dirname "$dst")/.$(basename "$dst").new"
+  dst=$T$dst
+  [ -d "$(dirname "$dst")" ] || install -d -m 0755 "${own[@]}" "$(dirname "$dst")"
+  install -m "$mode" "${own[@]}" "$skill/$src" "$(dirname "$dst")/.$(basename "$dst").new"
   mv -f "$(dirname "$dst")/.$(basename "$dst").new" "$dst"
 done <<<"$manifest"
 
-install -d -m 0755 -o root -g root /etc/buzz-agents /usr/local/lib/buzz
+install -d -m 0755 "${own[@]}" "$T/etc/buzz-agents" "$T/usr/local/lib/buzz"
 if kit_old_launcher; then rm -f "$old_launcher"; echo "removed the kit's old launcher $old_launcher (now /usr/local/libexec/buzz-agent-launch)"; fi
-if [ ! -f /etc/buzz-agents/host.conf ]; then
-  install -m 0644 -o root -g root "$here/host.conf.example" /etc/buzz-agents/host.conf
-  echo "wrote /etc/buzz-agents/host.conf from the example: edit it (relay, notifications)"
+if [ ! -f "$conf" ]; then
+  install -m 0644 "${own[@]}" "$here/host.conf.example" "$conf"
+  echo "wrote $conf from the example: edit it (relay, notifications)"
 fi
 
 # The clone kit updates come from: root-owned, fetched by root over https (the
-# skills repository is public), never a user's checkout. Created once; from
-# then on only buzz-host-update touches it.
+# skills repository is public), never a user's checkout. The first install
+# should already run from it (references/host-setup.md, Install); a first
+# install from elsewhere creates it here. From then on only buzz-host-update
+# touches it.
 if [ ! -d "$kit_source/.git" ]; then
-  url=$(sed -n 's/^[[:space:]]*KIT_SOURCE_URL=//p' /etc/buzz-agents/host.conf | tail -1 | tr -d "\"'")
-  install -d -m 0755 -o root -g root /var/lib/buzz-host
+  url=$(sed -n 's/^[[:space:]]*KIT_SOURCE_URL=//p' "$conf" | tail -1 | tr -d "\"'")
+  install -d -m 0755 "${own[@]}" "$(dirname "$kit_source")"
   git clone --quiet "${url:-https://github.com/yair/skills.git}" "$kit_source"
   chmod -R go-w "$kit_source"
   echo "cloned the kit source into $kit_source"
 fi
 
-# What is installed now. The checkout may belong to another user (sudo from
-# ~/w/skills), so git is told to trust it for this one read. The updater,
+# What is installed now. The checkout may belong to another user (sudo from a
+# user's checkout), so git is told to trust it for this one read. The updater,
 # installing a commit from its clone, names the commit in BUZZ_KIT_COMMIT.
 repo=$(cd "$skill/.." && pwd)
 commit=${BUZZ_KIT_COMMIT:-$(git -c safe.directory="$repo" -C "$repo" rev-parse HEAD 2>/dev/null || true)}
@@ -139,10 +155,12 @@ os.chmod(stamp + ".new", 0o644)
 os.replace(stamp + ".new", stamp)
 STAMP
 
-systemctl daemon-reload
-# Advisory: a template cannot be verified on its own, and systemd-analyze also
-# flags harmless things in unrelated units; read what it says, do not gate on it.
-systemd-analyze verify /etc/systemd/system/buzz-host-update.service /etc/systemd/system/buzz-host-update.timer || true
-systemctl enable --now buzz-host-update.timer
+if [ -z "$T" ]; then
+  systemctl daemon-reload
+  # Advisory: a template cannot be verified on its own, and systemd-analyze also
+  # flags harmless things in unrelated units; read what it says, do not gate on it.
+  systemd-analyze verify /etc/systemd/system/buzz-host-update.service /etc/systemd/system/buzz-host-update.timer || true
+  systemctl enable --now buzz-host-update.timer
+fi
 echo "installed the buzz-genius host kit from $skill (${commit:-not a git checkout})"
-echo "next: review /etc/buzz-agents/host.conf, then: sudo /usr/local/sbin/buzz-host-update"
+echo "next: review $conf, then: sudo /usr/local/sbin/buzz-host-update"

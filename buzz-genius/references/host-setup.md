@@ -21,20 +21,26 @@ bakkies, a Debian 12 box; bakkies-docker `plans/025` lists every change.
 
 ## Install
 
-    sudo <skill>/host/buzz-host-install          # the kit's own files
-    sudoedit /etc/buzz-agents/host.conf          # relay revision URL, notifications
-    sudo /usr/local/sbin/buzz-host-update        # sprig and the adapter, first time
-    sudo <skill>/host/buzz-host-install --check  # postcondition: every line ok
+    K=/var/lib/buzz-host/kit-source
+    sudo git clone --quiet https://github.com/yair/skills.git $K   # root's own clone (below)
+    sudo $K/buzz-genius/host/buzz-host-install          # the kit's own files
+    sudoedit /etc/buzz-agents/host.conf                 # relay revision URL, notifications
+    sudo /usr/local/sbin/buzz-host-update               # sprig and the adapter, first time
+    sudo $K/buzz-genius/host/buzz-host-install --check  # postcondition: every line ok
+
+Install from root's clone, not from your own skills checkout: `sudo` would
+run as root whatever is in that checkout, which anything running as you can
+change. The same holds for every later install by hand. (An install from
+elsewhere still works and creates the clone, but it trusts that checkout.)
 
 Give root's tools by full path under `sudo`: Debian's `secure_path` may leave
 out `/usr/local` (on sid it is `/usr/sbin:/usr/bin:/sbin:/bin`), and then
 `sudo buzz-host-update` is "command not found".
 
 That first install by hand is the last one: from then on the daily updater
-installs each new kit commit itself (below, "The kit itself"). The install
-also clones the skills repository into `/var/lib/buzz-host/kit-source`
-(root's own clone, over https; `git` is a prerequisite) and records what it
-installed in `/usr/local/lib/buzz/kit.json`.
+installs each new kit commit itself, from the same clone (below, "The kit
+itself"). The install records what it installed in
+`/usr/local/lib/buzz/kit.json`; `git` is a prerequisite.
 
 What lands where:
 
@@ -77,8 +83,8 @@ fails:
     that root alone owns and fetches. Never a user's checkout: root runs its
     installer, so a user-writable source would be root for that user. A clone
     that is missing, not root's alone, dirty, or fetching from elsewhere
-    stops kit updates and is reported once; the fix is
-    `sudo rm -rf /var/lib/buzz-host/kit-source` and one install by hand.
+    stops kit updates and is reported once; the fix is to remove it and
+    clone and install again as under Install.
   - Each run fetches `main`. If `kit.json` names another commit, that commit
     is checked out and its own `buzz-host-install` run; then
     `buzz-host-install --check` must be clean, the agents are restarted (when
@@ -89,7 +95,11 @@ fails:
     `buzz-host-update`.
   - On a failure the previous commit is checked out and installed again (and
     the agents restarted back), the new commit is not tried again until
-    `main` moves (`--retry` overrides), and the owner hears it once.
+    `main` moves (`--retry` overrides), and the owner hears it once. The
+    earlier commit's installer knows only its own files, so a file the failed
+    commit added (a new script or unit) stays behind, unused by the older
+    kit: a kit change that adds a destination must be harmless when left
+    over (for example, a new unit not enabled by anything older).
   - Only `main` is installed: a kit installed by hand from an unlanded branch
     is replaced by `main` on the next run.
   - **A change that needs a host-side step** (a new `host.conf` key, a

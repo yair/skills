@@ -87,8 +87,8 @@ Testing: BUZZ_HOST_TEST_ROOT=<dir> puts every path under <dir>, runs without
 root, restarts no agents and sends no mail; BUZZ_HOST_TEST_FAIL=<component>
 makes that component's smoke check fail, to exercise the rollback
 (`pair` fails the harness/adapter check alone; `kit` fails the kit's
-post-install check). Under a test root the kit's installer is not run: the
-stamp is written as if it had been.
+post-install check). The kit's own buzz-host-install runs under the same test
+root (it honours BUZZ_HOST_TEST_ROOT too).
 """
 import fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request
 
@@ -573,14 +573,19 @@ def kit_plan(c, state):
     return f"kit {(have or 'unstamped')[:7]} -> {target[:7]}", target
 
 
+def kit_env(**extra):
+    env = dict(os.environ, **extra)
+    if TEST:  # the installer then installs under the same test root
+        env["BUZZ_HOST_TEST_ROOT"] = TEST
+    return env
+
+
 def kit_install(commit):
-    """That commit's own buzz-host-install, from the clone (checked out at it)."""
-    if TEST:  # the installer needs root and writes system paths: stand in for it
-        with open(KIT_STAMP, "w") as f:
-            json.dump({"commit": commit, "source": KIT_SRC, "manual_ack": list(kit_manual_steps(commit))}, f)
-        return
-    r = run(["bash", f"{KIT_SRC}/buzz-genius/host/buzz-host-install"],
-            env=dict(os.environ, BUZZ_KIT_COMMIT=commit), timeout=600)
+    """That commit's own buzz-host-install, from the clone (checked out at it).
+    A rollback runs the earlier commit's installer, which knows only its own
+    files: one a later commit added stays behind, unused (references/host-setup.md)."""
+    r = run(["bash", f"{KIT_SRC}/buzz-genius/host/buzz-host-install"], env=kit_env(BUZZ_KIT_COMMIT=commit),
+            timeout=600)
     if r.returncode != 0:
         raise RuntimeError(f"buzz-host-install exited {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}")
 
@@ -588,9 +593,7 @@ def kit_install(commit):
 def kit_check():
     if FAIL == "kit":
         raise RuntimeError("test: kit check failure requested")
-    if TEST:
-        return
-    r = run(["bash", f"{KIT_SRC}/buzz-genius/host/buzz-host-install", "--check"], timeout=120)
+    r = run(["bash", f"{KIT_SRC}/buzz-genius/host/buzz-host-install", "--check"], env=kit_env(), timeout=120)
     if r.returncode != 0:
         bad = [l for l in r.stdout.splitlines() if not l.startswith("ok")]
         raise RuntimeError("buzz-host-install --check is not clean after the install:\n" + "\n".join(bad)[-600:])
@@ -607,7 +610,9 @@ def kit_upgrade(c, state):
                        f"{e}\n\nbuzz-host-update installs the buzz-genius kit only from a clean clone of "
                        f"{c['KIT_SOURCE_URL']} at {KIT_SRC} that root alone owns, and installs nothing "
                        "until that is so again. To start the clone over:\n\n"
-                       f"  sudo rm -rf {KIT_SRC}\n  sudo <a skills checkout>/buzz-genius/host/buzz-host-install\n")
+                       f"  sudo rm -rf {KIT_SRC}\n"
+                       f"  sudo git clone --quiet {c['KIT_SOURCE_URL']} {KIT_SRC}\n"
+                       f"  sudo {KIT_SRC}/buzz-genius/host/buzz-host-install\n")
         raise
     log(f"kit: {reason}")
     if not target or DRY:
