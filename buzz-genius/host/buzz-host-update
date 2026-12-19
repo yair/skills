@@ -625,14 +625,14 @@ def kit_upgrade(c, state):
         pair_before = pair_smoke()
     except PairError:
         pair_before = False
-    restarted = False
+    restarted = []  # the units moved onto the new kit; a rollback moves exactly these back
     try:
         kit_git("checkout", "--quiet", "--detach", target)
         kit_install(target)
         kit_check()
         if changed & KIT_AGENT_FILES:
-            restarted = True
-            agents_healthy(restart_agents(c))
+            restarted = restart_agents(c)
+            agents_healthy(restarted)
         if pair_before:
             pair_smoke()
     except Exception as e:
@@ -641,8 +641,9 @@ def kit_upgrade(c, state):
             try:
                 kit_git("checkout", "--quiet", "--detach", prev)
                 kit_install(prev)
-                if restarted:  # back onto the kit they ran before
-                    restart_agents(dict(c, IDLE_WAIT_MINUTES="0"))
+                if restarted:  # back onto the kit they ran before, the failed one included, and recovered
+                    restart_agents(dict(c, IDLE_WAIT_MINUTES="0"), restarted)
+                    agents_healthy(restarted)
                 what, back = f"rolled back to {prev[:7]}", True
             except Exception as e2:
                 what, back = f"and putting {prev[:7]} back failed too: {e2}", False
@@ -703,8 +704,10 @@ def busy(unit):
     return len(procs) > 1
 
 
-def restart_agents(c):
-    units = agents()
+def restart_agents(c, units=None):
+    """Restart the agents (the active ones, or exactly `units`) once each is
+    idle, waiting up to IDLE_WAIT_MINUTES. -> the units restarted."""
+    units = agents() if units is None else list(units)
     deadline = time.time() + 60 * int(c["IDLE_WAIT_MINUTES"])
     pending = list(units)
     while pending:

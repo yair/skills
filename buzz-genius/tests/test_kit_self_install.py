@@ -83,9 +83,10 @@ class Kit(unittest.TestCase):
         u.notify = lambda subject, body: self.sent.append((subject, body))
         self.continued = []
         u.continue_after_kit = lambda args, state, lock: self.continued.append(list(args))
-        self.restarts = []
-        u.restart_agents = lambda c: self.restarts.append(c["IDLE_WAIT_MINUTES"]) or ["buzz-agent@x.service"]
-        self.unhealthy = False
+        self.restarts = []  # (IDLE_WAIT_MINUTES, the units asked for: None = the active ones)
+        self.active = ["buzz-agent@x.service", "buzz-agent@y.service"]
+        u.restart_agents = self.restart_agents
+        self.unhealthy = []  # results agents_healthy gives, in order (False raises); True when empty
         u.agents_healthy = self.agents_healthy
         self.argv = sys.argv
         sys.argv = ["buzz-host-update"]
@@ -135,8 +136,14 @@ class Kit(unittest.TestCase):
             raise self.u.PairError("buzz-acp could not initialize codex-acp: -32602")
         return True
 
+    def restart_agents(self, c, units=None):
+        self.restarts.append((c["IDLE_WAIT_MINUTES"], units))
+        done = list(self.active if units is None else units)
+        self.active = ["buzz-agent@y.service"]  # x failed on the new kit: no longer active
+        return done
+
     def agents_healthy(self, units):
-        if self.unhealthy:
+        if self.unhealthy and not self.unhealthy.pop(0):
             raise RuntimeError("not running steadily after the switch: buzz-agent@x.service")
 
     def subjects(self):
@@ -287,17 +294,28 @@ class Kit(unittest.TestCase):
         new = self.commit("buzz-genius/host/buzz-agent-launch", "#!/bin/sh\n")
         self.assertEqual(self.u.main(), 0)
         self.assertEqual(self.installed(), new)
-        self.assertEqual(self.restarts, ["60"])
+        self.assertEqual(self.restarts, [("60", None)])
 
     def test_agents_that_do_not_stay_up_are_put_back(self):
         self.commit("buzz-genius/host/codex-fenced", "#!/bin/sh\n")
-        self.unhealthy = True
+        self.unhealthy = [False, True]  # failing on the new kit, recovered on the old one
         self.assertEqual(self.u.main(), 0)
         self.assertEqual(self.installed(), self.first)
         self.assertEqual(git(self.u.KIT_SRC, "rev-parse", "HEAD"), self.first)
-        self.assertEqual(self.restarts, ["60", "0"])  # onto the new kit, then straight back
+        # onto the new kit, then straight back: the same two units, the failed one included (review round 2)
+        both = ["buzz-agent@x.service", "buzz-agent@y.service"]
+        self.assertEqual(self.restarts, [("60", None), ("0", both)])
         self.assertEqual(len(self.sent), 1)
         self.assertIn("not running steadily", self.sent[0][1])
+
+    def test_agents_that_do_not_recover_on_the_old_kit_fail_the_run(self):
+        self.commit("buzz-genius/host/codex-fenced", "#!/bin/sh\n")
+        self.unhealthy = [False, False]
+        self.assertEqual(self.u.main(), 1)
+        self.assertEqual(self.installed(), self.first)  # the old kit is installed again all the same
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("putting", self.sent[0][0])
+        self.assertIn("back failed too", self.sent[0][0])
 
     def test_a_kit_that_breaks_a_working_pair_is_rolled_back_with_one_alert(self):
         new = self.commit("buzz-genius/host/payload", "v2\n")
