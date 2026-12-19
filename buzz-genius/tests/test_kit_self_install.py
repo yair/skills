@@ -274,19 +274,33 @@ class Kit(unittest.TestCase):
         self.assertEqual(self.u.main(), 1)
         self.assertIn("fetches from https://example.org/other.git", self.sent[0][1])
 
-    def test_only_skills_main_is_installed_not_a_local_commit(self):
+    def test_a_source_not_on_skills_main_is_refused_once(self):
+        """review round 3: a commit made in the clone itself is not a landed kit"""
         u = self.u
-        local = self.root + "/local.txt"
-        git(u.KIT_SRC, "checkout", "--quiet", "-b", "local")
         with open(u.KIT_SRC + "/local.txt", "w") as f:
             f.write("not on main\n")
         git(u.KIT_SRC, "add", "-A")
         git(u.KIT_SRC, "commit", "--quiet", "-m", "local")
-        new = self.commit("buzz-genius/references/x.md", "doc\n")
+        local = git(u.KIT_SRC, "rev-parse", "HEAD")
+        self.commit("buzz-genius/host/payload", "v2\n")
+        for _ in range(3):
+            self.assertEqual(u.main(), 1)
+        self.assertEqual(len(self.sent), 1, self.sent)
+        self.assertIn(f"is at {local[:7]}, which is not on skills main", self.sent[0][1])
+        self.assertEqual((self.installed(), self.payload()), (self.first, "v1\n"))
+        self.assertEqual(git(u.KIT_SRC, "rev-parse", "HEAD"), local)  # left for a person to look at
+
+    def test_an_earlier_commit_of_main_is_fine(self):
+        """after a rollback the clone sits on the earlier commit, which main contains"""
+        u = self.u
+        second = self.commit("buzz-genius/host/payload", "v2\n")
         self.assertEqual(u.main(), 0)
-        self.assertEqual(self.installed(), new)
-        self.assertFalse(os.path.exists(u.KIT_SRC + "/local.txt"))
-        self.assertFalse(os.path.exists(local))
+        git(u.KIT_SRC, "checkout", "--quiet", "--detach", self.first)
+        self.stamp(self.first)
+        third = self.commit("buzz-genius/host/payload", "v3\n")
+        self.assertEqual(u.main(), 0)
+        self.assertEqual((self.installed(), self.payload()), (third, "v3\n"))
+        self.assertNotEqual(second, third)
 
     # --- verification ---
 

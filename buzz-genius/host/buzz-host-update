@@ -552,6 +552,11 @@ def kit_plan(c, state):
     if not DRY:
         kit_git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
     target = kit_git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    head = kit_git("rev-parse", "--verify", "HEAD^{commit}")
+    if run(["git", "-c", f"safe.directory={KIT_SRC}", "-C", KIT_SRC, "merge-base", "--is-ancestor", head, target],
+           timeout=60).returncode != 0:
+        # only the updater moves HEAD, and only to commits of main: anything else was done by hand
+        raise KitRefused(f"{KIT_SRC} is at {head[:7]}, which is not on skills main ({target[:7]})")
     stamp = kit_stamp()
     have = stamp.get("commit")
     if have == target:

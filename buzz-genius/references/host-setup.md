@@ -85,8 +85,9 @@ fails:
     that is missing, not root's alone, dirty, or fetching from elsewhere
     stops kit updates and is reported once; the fix is to remove it and
     clone and install again as under Install.
-  - Each run fetches `main`. If `kit.json` names another commit, that commit
-    is checked out and its own `buzz-host-install` run; then
+  - Each run fetches `main`. If the fetched `origin/main` is not the commit
+    `kit.json` names as installed, `origin/main` is the target: it is checked
+    out (detached) and its own `buzz-host-install` run; then
     `buzz-host-install --check` must be clean, the agents are restarted (when
     idle) and must keep running if a file they run changed
     (`buzz-agent-launch`, `buzz-agent@.service`, `codex-fenced`,
@@ -101,7 +102,10 @@ fails:
     kit: a kit change that adds a destination must be harmless when left
     over (for example, a new unit not enabled by anything older).
   - Only `main` is installed: a kit installed by hand from an unlanded branch
-    is replaced by `main` on the next run.
+    is replaced by `main` on the next run. The clone itself must sit on a
+    commit of `main` (only the updater moves it, and only along `main`); a
+    commit made in it, or a `main` rewritten so that it no longer contains
+    the clone's commit, stops kit updates until a person looks.
   - **A change that needs a host-side step** (a new `host.conf` key, a
     package) lists it in `host/manual-steps` as `<id>: <what to do>`. A commit
     whose list names a step this host has not acknowledged is not installed;
