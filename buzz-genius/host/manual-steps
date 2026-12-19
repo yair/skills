@@ -1,0 +1,11 @@
+# Host-side steps a kit change needs before it can be installed (golem plan 0109).
+#
+# buzz-host-update installs each new kit commit by itself, except one whose
+# copy of this file names a step the host's last install did not acknowledge.
+# Then it tells the host's owner once, with the step and the install command,
+# and waits. The owner does the step and runs buzz-host-install by hand, which
+# acknowledges every step listed here (kit.json, manual_ack).
+#
+# One step per line, `<id>: <what to do on the host>`. Ids are never reused;
+# old steps can stay. Example:
+#   2027-01-host-conf-foo: add FOO=... to /etc/buzz-agents/host.conf (see references/host-setup.md)

@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """buzz-host-update -- install and keep upgraded the Buzz pieces a host's
-geniuses run on: sprig (Block's static harness, which is also the `buzz` CLI)
-and the Codex ACP adapter. Root, daily (buzz-host-update.timer), and by hand
-for the first install.
+geniuses run on: this kit itself, sprig (Block's static harness, which is also
+the `buzz` CLI) and the Codex ACP adapter. Root, daily
+(buzz-host-update.timer), and by hand for the first install.
 
 Why: Buzz moves fast, and the owner prefers an occasional breakage to
 chasing upgrade notices across several boxes. So upgrades install
@@ -55,6 +55,23 @@ every run, so a pair that stops talking is reported the day it happens. The
 pair has one alert per run: the switches it undid, if any, and whether the
 pair in place works; a pair still failing on later runs stays quiet.
 
+The kit itself comes first (task 3783896c, golem plan 0109). It used to be
+installed by hand only, and hosts stayed on old kits for months. Now each new
+commit of skills main is installed from a clone that root alone owns and
+fetches (KIT_SOURCE_URL, default the public yair/skills over https), never
+from a user's checkout: root runs its installer. The clone must be root's
+alone, clean, and fetch from the configured URL, or nothing is installed and
+the owner hears why, once. A new commit is installed with its own
+buzz-host-install, then verified: `buzz-host-install --check` clean, the
+agents restarted (when idle) and running steadily if a file they run changed,
+and the harness/adapter pair still initializing if it did before. On failure
+the previous commit is installed again from the same clone, the new one is not
+tried again until main moves, and the owner hears it once. A commit whose
+host/manual-steps names a step this host has not acknowledged is not
+installed; the owner is told once what to do and how to install it by hand.
+After a new kit is in place the run continues in the newly installed
+buzz-host-update (--after-kit), so the rest of it already uses the new kit.
+
 Agents pick up a new adapter or CLI on their next spawn (both are reached
 through the symlinks). A new sprig needs a restart of buzz-agent@*: done
 only when the agent is idle (no adapter process in its cgroup), waiting up
@@ -62,16 +79,18 @@ to IDLE_WAIT_MINUTES, then regardless.
 
 Config: /etc/buzz-agents/host.conf (KEY=VALUE). State: /var/lib/buzz-host.
   --dry-run          say what would change; touch nothing
-  --only COMPONENT   sprig | codex-acp
+  --only COMPONENT   kit | sprig | codex-acp
   --retry            forget builds that failed their smoke check here, so the
                      same upstream build is tried again
 
 Testing: BUZZ_HOST_TEST_ROOT=<dir> puts every path under <dir>, runs without
 root, restarts no agents and sends no mail; BUZZ_HOST_TEST_FAIL=<component>
 makes that component's smoke check fail, to exercise the rollback
-(`pair` fails the harness/adapter check alone).
+(`pair` fails the harness/adapter check alone; `kit` fails the kit's
+post-install check). Under a test root the kit's installer is not run: the
+stamp is written as if it had been.
 """
-import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request
+import fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request
 
 TEST = os.environ.get("BUZZ_HOST_TEST_ROOT", "")
 CONF = TEST + "/etc/buzz-agents/host.conf"
@@ -82,6 +101,13 @@ LOCK = TEST + "/run/buzz-host-update.lock"
 INSTALLED_SHIM = "/usr/local/libexec/buzz-codex-acp"
 SHIM = TEST + INSTALLED_SHIM
 FAIL = os.environ.get("BUZZ_HOST_TEST_FAIL", "") if TEST else ""
+UPDATER = TEST + "/usr/local/sbin/buzz-host-update"
+KIT_SRC = TEST + "/var/lib/buzz-host/kit-source"
+KIT_STAMP = LIB + "/kit.json"
+KIT_URL = "https://github.com/yair/skills.git"
+# a change to any of these reaches running agents only when they restart
+KIT_AGENT_FILES = {"buzz-genius/host/buzz-agent-launch", "buzz-genius/host/systemd/buzz-agent@.service",
+                   "buzz-genius/host/codex-fenced", "buzz-genius/host/buzz-codex-acp"}
 REPO = "block/buzz"
 ADAPTER = "@agentclientprotocol/codex-acp"
 FAILURES_BEFORE_NOTIFY = 3
@@ -95,7 +121,7 @@ def log(msg):
 
 def conf():
     c = {"SPRIG_TARGET": "x86_64-unknown-linux-musl", "KEEP_PREVIOUS": "1",
-         "IDLE_WAIT_MINUTES": "60", "RELAY_REVISION_URL": ""}
+         "IDLE_WAIT_MINUTES": "60", "RELAY_REVISION_URL": "", "KIT_SOURCE_URL": KIT_URL}
     try:
         for line in open(CONF):
             m = re.match(r"\s*([A-Z_][A-Z0-9_]*)=(.*)$", line)
@@ -451,6 +477,207 @@ def adapter_smoke(version):
         raise RuntimeError(f"codex-acp --version through {BIN} says {r.stdout.strip()!r}")
 
 
+# --- the kit itself --------------------------------------------------------
+
+class KitRefused(RuntimeError):
+    """The kit source may not be installed from."""
+
+
+def kit_git(*args, timeout=300):
+    # safe.directory: a dry run by another user may read root's clone
+    r = run(["git", "-c", f"safe.directory={KIT_SRC}", "-C", KIT_SRC, *args], timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()[-300:]}")
+    return r.stdout.strip()
+
+
+def kit_stamp():
+    try:
+        with open(KIT_STAMP) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def kit_source_problem(c):
+    """Why the clone may not be installed from, or None. Root runs its
+    installer, so it must be root's alone (the updater's own user under a test
+    root): every entry owned by it and writable by nobody else, fetching from
+    the configured URL, and exactly as committed."""
+    if not os.path.isdir(f"{KIT_SRC}/.git"):
+        return f"{KIT_SRC} is missing (buzz-host-install creates it)"
+    owner = os.geteuid() if TEST else 0
+    for top, dirs, files in os.walk(KIT_SRC):
+        for path in [top] + [os.path.join(top, n) for n in dirs + files]:
+            st = os.lstat(path)
+            if st.st_uid != owner:
+                return f"{path} is not owned by root"
+            if not stat.S_ISLNK(st.st_mode) and st.st_mode & 0o022:
+                return f"{path} is writable by others than its owner"
+    url = kit_git("remote", "get-url", "origin")
+    if url != c["KIT_SOURCE_URL"]:
+        return f"{KIT_SRC} fetches from {url}, not {c['KIT_SOURCE_URL']}"
+    if kit_git("status", "--porcelain", "--untracked-files=all", "--ignored"):
+        return f"{KIT_SRC} has local changes"
+    return None
+
+
+def kit_manual_steps(commit):
+    """{id: what to do} from that commit's host/manual-steps (none before 0109)."""
+    path = "buzz-genius/host/manual-steps"
+    if not kit_git("ls-tree", "--name-only", commit, path):
+        return {}
+    steps = {}
+    for line in kit_git("show", f"{commit}:{path}").splitlines():
+        m = re.match(r"([A-Za-z0-9._-]+):\s*(.*)$", line)
+        if m:
+            steps[m.group(1)] = m.group(2)
+    return steps
+
+
+def kit_notice(state, key, subject, body):
+    """One notification per problem and kit commit."""
+    if state.get("kit_notice") == key:
+        log(f"kit: already reported: {subject}")
+        return
+    state["kit_notice"] = key
+    notify(f"Buzz on {os.uname().nodename}: {subject}", body)
+
+
+def kit_plan(c, state):
+    """-> (reason, commit to install or None). Raises KitRefused."""
+    why = kit_source_problem(c)
+    if why:
+        raise KitRefused(why)
+    if not DRY:
+        kit_git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    target = kit_git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    stamp = kit_stamp()
+    have = stamp.get("commit")
+    if have == target:
+        state.pop("kit_notice", None)
+        return f"kit {target[:7]} is skills main", None
+    if target == state.get("refused", {}).get("kit"):
+        return f"kit {target[:7]} already failed its checks here; waiting for skills main to move", None
+    pending = {i: t for i, t in kit_manual_steps(target).items() if i not in (stamp.get("manual_ack") or [])}
+    if pending:
+        if not DRY:
+            kit_notice(state, f"manual:{target}", f"kit {target[:7]} needs a host-side step before it installs",
+                       f"skills main is at {target}, and its buzz-genius/host/manual-steps asks for this "
+                       "first:\n\n" + "\n".join(f"  {i}: {t}" for i, t in pending.items())
+                       + f"\n\nbuzz-host-update installs it only after that. Do the step, then:\n\n"
+                       f"  sudo git -C {KIT_SRC} checkout --quiet --detach {target}\n"
+                       f"  sudo {KIT_SRC}/buzz-genius/host/buzz-host-install\n\n"
+                       f"The kit installed now stays: {have or 'unknown'}.\n")
+        return f"kit {target[:7]} waits for a host-side step ({', '.join(pending)})", None
+    return f"kit {(have or 'unstamped')[:7]} -> {target[:7]}", target
+
+
+def kit_install(commit):
+    """That commit's own buzz-host-install, from the clone (checked out at it)."""
+    if TEST:  # the installer needs root and writes system paths: stand in for it
+        with open(KIT_STAMP, "w") as f:
+            json.dump({"commit": commit, "source": KIT_SRC, "manual_ack": list(kit_manual_steps(commit))}, f)
+        return
+    r = run(["bash", f"{KIT_SRC}/buzz-genius/host/buzz-host-install"],
+            env=dict(os.environ, BUZZ_KIT_COMMIT=commit), timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError(f"buzz-host-install exited {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}")
+
+
+def kit_check():
+    if FAIL == "kit":
+        raise RuntimeError("test: kit check failure requested")
+    if TEST:
+        return
+    r = run(["bash", f"{KIT_SRC}/buzz-genius/host/buzz-host-install", "--check"], timeout=120)
+    if r.returncode != 0:
+        bad = [l for l in r.stdout.splitlines() if not l.startswith("ok")]
+        raise RuntimeError("buzz-host-install --check is not clean after the install:\n" + "\n".join(bad)[-600:])
+
+
+def kit_upgrade(c, state):
+    """The kit itself: plan, install from the clone, verify, roll back.
+    -> True when a new kit is in place (the caller continues in its updater)."""
+    try:
+        reason, target = kit_plan(c, state)
+    except KitRefused as e:
+        if not DRY:
+            kit_notice(state, f"refused:{e}", "kit updates stopped: the kit source is not safe to install from",
+                       f"{e}\n\nbuzz-host-update installs the buzz-genius kit only from a clean clone of "
+                       f"{c['KIT_SOURCE_URL']} at {KIT_SRC} that root alone owns, and installs nothing "
+                       "until that is so again. To start the clone over:\n\n"
+                       f"  sudo rm -rf {KIT_SRC}\n  sudo <a skills checkout>/buzz-genius/host/buzz-host-install\n")
+        raise
+    log(f"kit: {reason}")
+    if not target or DRY:
+        return False
+    prev = kit_stamp().get("commit")
+    known = bool(prev) and run(["git", "-c", f"safe.directory={KIT_SRC}", "-C", KIT_SRC,
+                                "cat-file", "-e", f"{prev}^{{commit}}"], timeout=60).returncode == 0
+    changed = set(kit_git("diff", "--name-only", prev, target).splitlines()) if known else set(KIT_AGENT_FILES)
+    try:  # judge the new kit by the pair only if the old one passed it (a kit change may be the fix)
+        pair_before = pair_smoke()
+    except PairError:
+        pair_before = False
+    restarted = False
+    try:
+        kit_git("checkout", "--quiet", "--detach", target)
+        kit_install(target)
+        kit_check()
+        if changed & KIT_AGENT_FILES:
+            restarted = True
+            agents_healthy(restart_agents(c))
+        if pair_before:
+            pair_smoke()
+    except Exception as e:
+        state.setdefault("refused", {})["kit"] = target
+        if known:
+            try:
+                kit_git("checkout", "--quiet", "--detach", prev)
+                kit_install(prev)
+                if restarted:  # back onto the kit they ran before
+                    restart_agents(dict(c, IDLE_WAIT_MINUTES="0"))
+                what, back = f"rolled back to {prev[:7]}", True
+            except Exception as e2:
+                what, back = f"and putting {prev[:7]} back failed too: {e2}", False
+        elif prev:  # installed by hand from a commit skills main does not have
+            what, back = f"and the kit it replaced, {prev[:7]}, is not in {KIT_SRC} to put back", False
+        else:
+            what, back = "with no earlier kit on record to put back", False
+        if isinstance(e, PairError) and back:
+            # reported once for the whole run, with the pair's final state (main)
+            PAIR_ROLLBACKS.append(f"{reason}\nkit {target[:7]} was installed, then the harness could not "
+                                  f"initialize the adapter:\n\n{e}\n\n{what}.\n")
+        else:
+            kit_notice(state, f"failed:{target}", f"kit {target[:7]} failed its checks, {what}",
+                       f"{reason}\nkit {target} was installed from {KIT_SRC}, then failed:\n\n{e}\n\n"
+                       f"{what}. It is not tried again until skills main moves "
+                       "(buzz-host-update --retry overrides).\n")
+        if not back:
+            raise RuntimeError(f"kit {target[:7]} failed ({e}) {what}")
+        return False
+    state["kit_commit"] = target
+    state.pop("kit_notice", None)
+    log(f"kit: now {target[:7]} (was {(prev or 'unstamped')[:7]})")
+    return True
+
+
+def continue_after_kit(args, state, lock):
+    """Continue this run in the buzz-host-update just installed: the state so
+    far saved, the lock released, then the same arguments plus --after-kit (so
+    the kit step is not run twice)."""
+    if TEST:
+        log("kit: (test) not continuing in a new buzz-host-update")
+        return
+    save_state(state)
+    lock.close()
+    log("kit: continuing in the new buzz-host-update")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(UPDATER, [UPDATER, *args, "--after-kit"])
+
+
 # --- agents ----------------------------------------------------------------
 
 def agents():
@@ -581,6 +808,13 @@ def prepare_test_tree(copy_shim):
     shutil.copy2(src, SHIM)
 
 
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".tmp", "w") as f:
+        json.dump(state, f, indent=1)
+    os.replace(STATE + ".tmp", STATE)
+
+
 def main():
     global DRY
     PAIR_ROLLBACKS.clear()
@@ -602,6 +836,17 @@ def main():
     if "--retry" in args:
         state.pop("refused", None)
     errors = []
+    kit_refused = False
+    if "--after-kit" not in args and (not only or only == "kit"):
+        try:
+            if kit_upgrade(c, state):
+                continue_after_kit(args, state, lock)
+        except KitRefused as e:  # said once by kit_upgrade; not a generic failure
+            kit_refused = True
+            print(f"kit: {e}", file=sys.stderr)
+        except Exception as e:
+            errors.append(f"kit: {e}")
+            print(f"kit: {e}", file=sys.stderr)
     for comp in ("sprig", "codex-acp"):
         if only and comp != only:
             continue
@@ -643,15 +888,12 @@ def main():
                    "\n".join(PAIR_ROLLBACKS) + "\nIt will be tried again when upstream moves.\n\n"
                    f"The pair in place now {final}\n")
         state["failures"] = state.get("failures", 0) + 1 if errors else 0
-        os.makedirs(os.path.dirname(STATE), exist_ok=True)
-        with open(STATE + ".tmp", "w") as f:
-            json.dump(state, f, indent=1)
-        os.replace(STATE + ".tmp", STATE)
+        save_state(state)
         if errors and state["failures"] == FAILURES_BEFORE_NOTIFY:
             notify(f"Buzz on {os.uname().nodename}: upgrade checks failing",
                    f"{state['failures']} consecutive runs of buzz-host-update had failures:\n\n"
                    + "\n".join(errors) + "\n\njournalctl -u buzz-host-update\n")
-    return 1 if errors or pair_failed else 0
+    return 1 if errors or pair_failed or kit_refused else 0
 
 
 if __name__ == "__main__":

@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # buzz-host-install [--check] — install the buzz-genius host kit from this
-# skill checkout onto the system paths it runs from (root, once per box, and
-# again after pulling a new version of the skill).
+# skill checkout onto the system paths it runs from (root; once per box by
+# hand, after which buzz-host-update installs each new kit commit itself).
 #
 # Nothing on the system runs out of the checkout: every file is copied,
 # root-owned, staged beside its destination and renamed into place, so a
 # later edit to the checkout changes nothing until this is run again.
 # --check compares the installed copies with the checkout and changes nothing;
 # a clean --check after an install is the postcondition.
+#
+# Every install records what it installed in /usr/local/lib/buzz/kit.json
+# (commit, source, the manual steps it acknowledged) and makes sure the
+# root-owned clone kit updates come from, /var/lib/buzz-host/kit-source,
+# exists. buzz-host-update keeps the kit at skills main from that clone:
+# verified, rolled back and reported on failure (task 3783896c, golem plan
+# 0109). A kit change that needs a host-side step lists it in
+# host/manual-steps; the updater does not install such a commit but tells the
+# host's owner, who does the step and runs this by hand, which acknowledges it.
 #
 # After a first install: edit /etc/buzz-agents/host.conf, then run
 # `/usr/local/sbin/buzz-host-update` once by hand (it installs sprig and the
@@ -16,6 +25,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 skill=$(dirname "$here")
 check=0; [ "${1:-}" = --check ] && check=1
+kit_source=/var/lib/buzz-host/kit-source
+kit_stamp=/usr/local/lib/buzz/kit.json
 
 # mode | source (relative to the skill) | destination
 manifest="
@@ -59,11 +70,14 @@ if [ "$check" = 1 ]; then
   if kit_old_launcher; then echo "STALE   $old_launcher (the kit's launcher under its old name; rerun install)"; drift=1; fi
   [ -f /etc/buzz-agents/host.conf ] && echo "ok      /etc/buzz-agents/host.conf" || { echo "MISSING /etc/buzz-agents/host.conf"; drift=1; }
   systemctl is-enabled --quiet buzz-host-update.timer && echo "ok      buzz-host-update.timer enabled" || { echo "OFF     buzz-host-update.timer"; drift=1; }
+  [ "$(stat -c %U "$kit_source/.git" 2>/dev/null)" = root ] && echo "ok      $kit_source/ (kit source)" ||
+    { echo "MISSING $kit_source/ (the root-owned clone kit updates come from; rerun install)"; drift=1; }
+  [ -f "$kit_stamp" ] && echo "ok      $kit_stamp" || { echo "MISSING $kit_stamp (what is installed; rerun install)"; drift=1; }
   exit "$drift"
 fi
 
 [ "$(id -u)" -eq 0 ] || { echo "buzz-host-install must run as root (or --check)" >&2; exit 77; }
-for t in python3 node npm sqlite3 curl; do
+for t in python3 node npm sqlite3 curl git; do
   command -v "$t" >/dev/null || { echo "missing prerequisite: $t" >&2; exit 1; }
 done
 node -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' ||
@@ -94,10 +108,41 @@ if [ ! -f /etc/buzz-agents/host.conf ]; then
   install -m 0644 -o root -g root "$here/host.conf.example" /etc/buzz-agents/host.conf
   echo "wrote /etc/buzz-agents/host.conf from the example: edit it (relay, notifications)"
 fi
+
+# The clone kit updates come from: root-owned, fetched by root over https (the
+# skills repository is public), never a user's checkout. Created once; from
+# then on only buzz-host-update touches it.
+if [ ! -d "$kit_source/.git" ]; then
+  url=$(sed -n 's/^[[:space:]]*KIT_SOURCE_URL=//p' /etc/buzz-agents/host.conf | tail -1 | tr -d "\"'")
+  install -d -m 0755 -o root -g root /var/lib/buzz-host
+  git clone --quiet "${url:-https://github.com/yair/skills.git}" "$kit_source"
+  chmod -R go-w "$kit_source"
+  echo "cloned the kit source into $kit_source"
+fi
+
+# What is installed now. The checkout may belong to another user (sudo from
+# ~/w/skills), so git is told to trust it for this one read. The updater,
+# installing a commit from its clone, names the commit in BUZZ_KIT_COMMIT.
+repo=$(cd "$skill/.." && pwd)
+commit=${BUZZ_KIT_COMMIT:-$(git -c safe.directory="$repo" -C "$repo" rev-parse HEAD 2>/dev/null || true)}
+python3 - "$kit_stamp" "$commit" "$repo" "$here/manual-steps" <<'STAMP'
+import json, os, re, sys, time
+stamp, commit, source, steps = sys.argv[1:]
+ack = []
+if os.path.exists(steps):
+    ack = [m.group(1) for m in (re.match(r"([A-Za-z0-9._-]+):", l) for l in open(steps)) if m]
+with open(stamp + ".new", "w") as f:
+    json.dump({"commit": commit or None, "source": source, "manual_ack": ack,
+               "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, f, indent=1)
+    f.write("\n")
+os.chmod(stamp + ".new", 0o644)
+os.replace(stamp + ".new", stamp)
+STAMP
+
 systemctl daemon-reload
 # Advisory: a template cannot be verified on its own, and systemd-analyze also
 # flags harmless things in unrelated units; read what it says, do not gate on it.
 systemd-analyze verify /etc/systemd/system/buzz-host-update.service /etc/systemd/system/buzz-host-update.timer || true
 systemctl enable --now buzz-host-update.timer
-echo "installed the buzz-genius host kit from $skill ($(git -C "$skill" rev-parse --short HEAD 2>/dev/null || echo 'not a git checkout'))"
+echo "installed the buzz-genius host kit from $skill (${commit:-not a git checkout})"
 echo "next: review /etc/buzz-agents/host.conf, then: sudo /usr/local/sbin/buzz-host-update"

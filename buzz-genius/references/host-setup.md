@@ -30,7 +30,11 @@ Give root's tools by full path under `sudo`: Debian's `secure_path` may leave
 out `/usr/local` (on sid it is `/usr/sbin:/usr/bin:/sbin:/bin`), and then
 `sudo buzz-host-update` is "command not found".
 
-Run `buzz-host-install` again after pulling a new version of the skill.
+That first install by hand is the last one: from then on the daily updater
+installs each new kit commit itself (below, "The kit itself"). The install
+also clones the skills repository into `/var/lib/buzz-host/kit-source`
+(root's own clone, over https; `git` is a prerequisite) and records what it
+installed in `/usr/local/lib/buzz/kit.json`.
 
 What lands where:
 
@@ -49,6 +53,8 @@ What lands where:
 | `/etc/systemd/system/buzz-agent@.service`, `buzz-notify@.service`, `buzz-host-update.{service,timer}`, `codex-log-trim@.{service,timer}` | units |
 | `/etc/buzz-agents/host.conf`, `<genius>.env`, `<genius>.md` | settings, root-owned: the agents must not rewrite their own rules |
 | `/var/lib/buzz-host/state.json` | the updater's memory |
+| `/var/lib/buzz-host/kit-source/` | root's clone of the skills repository, which kit updates come from |
+| `/usr/local/lib/buzz/kit.json` | the kit commit installed, where from, and the manual steps acknowledged |
 
 **Why the CLI comes from sprig.** Block ships `buzz` only inside the desktop
 `.deb`, built against glibc ≥ 2.38, so it does not start on Debian 12 (2.36).
@@ -62,6 +68,36 @@ fast-moving repositories over several boxes. So `buzz-host-update.timer`
 runs daily, and each upgrade is verified, reversible, and quiet unless it
 fails:
 
+- **The kit itself** (task 3783896c, golem plan 0109), first in every run.
+  Until 2026-12 the kit was installed by hand only, and hosts stayed on old
+  kits for months (bakkies missed the October `buzz-codex-acp` repair and its
+  genius could not answer for eight weeks). Now:
+  - The source is `/var/lib/buzz-host/kit-source`, a clone of
+    `KIT_SOURCE_URL` (default the public `https://github.com/yair/skills.git`)
+    that root alone owns and fetches. Never a user's checkout: root runs its
+    installer, so a user-writable source would be root for that user. A clone
+    that is missing, not root's alone, dirty, or fetching from elsewhere
+    stops kit updates and is reported once; the fix is
+    `sudo rm -rf /var/lib/buzz-host/kit-source` and one install by hand.
+  - Each run fetches `main`. If `kit.json` names another commit, that commit
+    is checked out and its own `buzz-host-install` run; then
+    `buzz-host-install --check` must be clean, the agents are restarted (when
+    idle) and must keep running if a file they run changed
+    (`buzz-agent-launch`, `buzz-agent@.service`, `codex-fenced`,
+    `buzz-codex-acp`), and the pair must still initialize if it did before
+    (a kit change may be what repairs it). The run then continues in the new
+    `buzz-host-update`.
+  - On a failure the previous commit is checked out and installed again (and
+    the agents restarted back), the new commit is not tried again until
+    `main` moves (`--retry` overrides), and the owner hears it once.
+  - Only `main` is installed: a kit installed by hand from an unlanded branch
+    is replaced by `main` on the next run.
+  - **A change that needs a host-side step** (a new `host.conf` key, a
+    package) lists it in `host/manual-steps` as `<id>: <what to do>`. A commit
+    whose list names a step this host has not acknowledged is not installed;
+    the owner is told once, with the step and the two commands to install it
+    by hand. That install acknowledges every listed step (`kit.json`,
+    `manual_ack`), and later commits install by themselves again.
 - **The adapter**: npm's latest, resolved into a lockfile for exactly that
   version and installed with `npm ci --omit=dev --ignore-scripts`; checked
   with `codex-acp --version`. Agents pick it up on their next spawn.
@@ -105,8 +141,10 @@ fails:
   The pair sends one alert per run, naming any switches it undid and whether
   the pair now in place works. It is not also counted toward the
   three-failing-runs alert.
-- **Notifications on failure only**: an install that failed verification, a
-  rollback, a pair that stopped initializing, three consecutive failing runs,
+- **Notifications on failure only**: a kit commit rolled back or waiting
+  for a host-side step, a kit source that cannot be trusted, an install that
+  failed verification, a rollback, a pair that stopped initializing, three
+  consecutive failing runs,
   or an agent systemd gave up on; and once, the day sprig-latest is found gone
   (`OnFailure=buzz-notify@`). `host.conf` sets the channel: `NOTIFY_CMD`
   (the host's own notifier) or `NOTIFY_MAILTO` (local SMTP).

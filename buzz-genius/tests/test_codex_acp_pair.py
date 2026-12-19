@@ -249,6 +249,7 @@ class Alerts(unittest.TestCase):
         u.notify = lambda subject, body: self.sent.append((subject, body))
         u.sprig_plan = lambda c, state: ("sprig: nothing new", None, None)
         u.adapter_plan = lambda c, state: ("codex-acp: nothing new", None)
+        u.kit_upgrade = lambda c, state: False  # the kit has its own tests (test_kit_self_install)
         u.FAIL = "pair"
         self.argv = sys.argv
         sys.argv = ["buzz-host-update"]

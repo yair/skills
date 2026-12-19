@@ -52,6 +52,7 @@ class Gone(unittest.TestCase):
         self.pairs = []
         u.pair_smoke = lambda: self.pairs.append((u.current("sprig"), u.current("codex-acp"))) or True
         u.sprig_install = lambda c: self.fail("no sprig may be installed while sprig-latest is gone")
+        u.kit_upgrade = lambda c, state: False  # the kit has its own tests (test_kit_self_install)
         self.argv = sys.argv
         sys.argv = ["buzz-host-update"]
 

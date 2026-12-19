@@ -1,9 +1,10 @@
 [Unit]
-# Daily: install upstream sprig (in step with the relay) and the Codex ACP
-# adapter, verified, smoke-checked and rolled back on failure (buzz-genius
-# skill, host/). Quiet on success; buzz-host-update notifies on a failed
-# install or rollback itself, and on three consecutive failing runs.
-Description=Install Buzz harness and adapter upgrades
+# Daily: install this kit's new commits from root's own clone of skills main,
+# upstream sprig (in step with the relay) and the Codex ACP adapter, each
+# verified, smoke-checked and rolled back on failure (buzz-genius skill,
+# host/). Quiet on success; buzz-host-update notifies on a failed install or
+# rollback itself, and on three consecutive failing runs.
+Description=Install Buzz kit, harness and adapter upgrades
 After=network-online.target
 Wants=network-online.target
 

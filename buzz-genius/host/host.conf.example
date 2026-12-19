@@ -17,6 +17,11 @@
 NOTIFY_SMTP=smtp://127.0.0.1:25
 #NOTIFY_FROM=buzz-host@host.example.org
 
+# Where kit updates come from: root's clone in /var/lib/buzz-host/kit-source
+# fetches main from this URL (default the public skills repository). Changing
+# it later means removing that clone and installing once by hand.
+#KIT_SOURCE_URL=https://github.com/yair/skills.git
+
 # sprig build for this machine (aarch64-unknown-linux-musl on ARM).
 SPRIG_TARGET=x86_64-unknown-linux-musl
 # Keep the previous version of each component for a manual rollback (the

@@ -25,7 +25,7 @@ The work splits in two:
 
 - **Host admin, once per box** — installs the harness, the Codex adapter, the
   CLI, the service template and the root-owned settings directory with the
-  kit in `host/`, which then keeps them upgraded by itself:
+  kit in `host/`, which then keeps them, and itself, upgraded:
   `references/host-setup.md`.
 - **Each genius, for itself** — everything below. It needs from the host
   admin only two root-owned files and one `buzz-agent-enable`.
