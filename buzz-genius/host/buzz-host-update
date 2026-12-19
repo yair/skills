@@ -261,10 +261,7 @@ def sprig_gone(c, state, have):
     rev, _ = relay_revision(c)
     commit = state.get("sprig_commit")
     if rev and commit and rev != state.get("sprig_skew_relay"):
-        state["sprig_skew"] = skew(rev, commit)
-        if ": unknown (" not in state["sprig_skew"]:
-            state["sprig_skew_relay"] = rev  # measured; an unanswered compare is tried again next run
-        log(f"sprig: {state['sprig_skew']}")
+        record_skew(state, rev, commit)
     return reason, None, None
 
 
@@ -279,6 +276,16 @@ def skew(relay, sprig):
         return f"sprig {sprig[:7]} is {d['status']} relay {relay[:7]} (ahead {d['ahead_by']}, behind {d['behind_by']})"
     except Exception as e:
         return f"sprig {sprig[:7]} vs relay {relay[:7]}: unknown ({e})"
+
+
+def record_skew(state, relay, sprig):
+    """Keep sprig_skew, and the relay it was measured against in
+    sprig_skew_relay; a compare GitHub did not answer leaves sprig_skew_relay
+    as it was, so it is measured again."""
+    state["sprig_skew"] = skew(relay, sprig)
+    if ": unknown (" not in state["sprig_skew"]:
+        state["sprig_skew_relay"] = relay
+    log(f"sprig: {state['sprig_skew']}")
 
 
 def sprig_install(c):
@@ -552,9 +559,7 @@ def upgrade(comp, c, state):
         state["sprig_commit"] = commit
         if rev:
             state["sprig_relay_revision"] = rev
-            state["sprig_skew"] = skew(rev, commit)
-            state["sprig_skew_relay"] = rev
-            log(f"sprig: {state['sprig_skew']}")
+            record_skew(state, rev, commit)
     prune(comp, keep, previous)
 
 

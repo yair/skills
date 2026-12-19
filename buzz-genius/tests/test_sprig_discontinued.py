@@ -155,6 +155,19 @@ class Gone(unittest.TestCase):
         self.assertEqual(len(self.compares), 2)
         self.assertEqual(self.state()["sprig_skew_relay"], RELAY_A)
 
+    def test_an_install_records_its_skew_only_when_measured(self):
+        """review F1: the install path keeps the same rule as the discontinued one"""
+        u = self.u
+        state = {}
+        u.get = lambda url, raw=False, timeout=30: (_ for _ in ()).throw(OSError("rate limited"))
+        u.record_skew(state, RELAY_A, SPRIG_COMMIT)
+        self.assertIn(": unknown (", state["sprig_skew"])
+        self.assertNotIn("sprig_skew_relay", state)
+        u.get = self.get
+        u.record_skew(state, RELAY_A, SPRIG_COMMIT)
+        self.assertEqual(state["sprig_skew_relay"], RELAY_A)
+        self.assertIn("behind 117", state["sprig_skew"])
+
     def test_coming_back_is_followed_again(self):
         u = self.u
         self.assertEqual(u.main(), 0)
