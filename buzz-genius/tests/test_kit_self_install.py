@@ -86,6 +86,7 @@ class Kit(unittest.TestCase):
         self.restarts = []  # (IDLE_WAIT_MINUTES, the units asked for: None = the active ones)
         self.active = ["buzz-agent@x.service", "buzz-agent@y.service"]
         u.restart_agents = self.restart_agents
+        u.agents = lambda: list(self.active)
         self.unhealthy = []  # results agents_healthy gives, in order (False raises); True when empty
         u.agents_healthy = self.agents_healthy
         self.argv = sys.argv
@@ -308,7 +309,7 @@ class Kit(unittest.TestCase):
         new = self.commit("buzz-genius/host/buzz-agent-launch", "#!/bin/sh\n")
         self.assertEqual(self.u.main(), 0)
         self.assertEqual(self.installed(), new)
-        self.assertEqual(self.restarts, [("60", None)])
+        self.assertEqual(self.restarts, [("60", ["buzz-agent@x.service", "buzz-agent@y.service"])])
 
     def test_agents_that_do_not_stay_up_are_put_back(self):
         self.commit("buzz-genius/host/codex-fenced", "#!/bin/sh\n")
@@ -318,9 +319,27 @@ class Kit(unittest.TestCase):
         self.assertEqual(git(self.u.KIT_SRC, "rev-parse", "HEAD"), self.first)
         # onto the new kit, then straight back: the same two units, the failed one included (review round 2)
         both = ["buzz-agent@x.service", "buzz-agent@y.service"]
-        self.assertEqual(self.restarts, [("60", None), ("0", both)])
+        self.assertEqual(self.restarts, [("60", both), ("0", both)])
         self.assertEqual(len(self.sent), 1)
         self.assertIn("not running steadily", self.sent[0][1])
+
+    def test_a_restart_that_dies_halfway_is_undone_in_full(self):
+        """review round 4: the units are taken before the restart, not from its result"""
+        self.commit("buzz-genius/host/buzz-agent-launch", "#!/bin/sh\n")
+        calls = []
+
+        def restart(c, units=None):
+            calls.append((c["IDLE_WAIT_MINUTES"], units))
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired("systemctl restart buzz-agent@y.service", 180)
+            return list(units)
+        self.u.restart_agents = restart
+        self.assertEqual(self.u.main(), 0)
+        self.assertEqual(self.installed(), self.first)
+        both = ["buzz-agent@x.service", "buzz-agent@y.service"]
+        self.assertEqual(calls, [("60", both), ("0", both)])
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("timed out", self.sent[0][1])
 
     def test_agents_that_do_not_recover_on_the_old_kit_fail_the_run(self):
         self.commit("buzz-genius/host/codex-fenced", "#!/bin/sh\n")

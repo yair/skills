@@ -636,8 +636,8 @@ def kit_upgrade(c, state):
         kit_install(target)
         kit_check()
         if changed & KIT_AGENT_FILES:
-            restarted = restart_agents(c)
-            agents_healthy(restarted)
+            restarted = agents()  # taken first, so a restart that dies halfway is still undone in full
+            agents_healthy(restart_agents(c, restarted))
         if pair_before:
             pair_smoke()
     except Exception as e:
