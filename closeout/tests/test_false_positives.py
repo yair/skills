@@ -69,8 +69,11 @@ GRAB_TAIL = textwrap.dedent(f'''\
     }}
   }}''')
 
-# T3 0.1.13's launcher script (CLAUDE_GROUP_WATCH_SCRIPT), as the forked
-# watchdog's argv shows it; and the 0.1.2 one.
+# T3 0.1.17's launcher script (CLAUDE_GROUP_WATCH_SCRIPT), as the forked
+# watchdog's argv shows it; and the 0.1.13 and 0.1.2 ones.
+WATCH_0117 = ("read -r _ <&4 || exit 1\nexec 4<&-\n"
+              "{ trap '' TERM; PATH=/usr/bin:/bin${PATH:+:$PATH}; read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &\n"
+              'cd -P -- "$1" || exit 125\nshift\nexec "$@" 3<&-')
 WATCH_0113 = ("read -r _ <&4 || exit 1\nexec 4<&-\n"
               "{ trap '' TERM; read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &\n"
               'cd -P -- "$1" || exit 125\nshift\nexec "$@" 3<&-')
@@ -660,7 +663,7 @@ class Processes(Base):
         return {i.key for i in rep.items if i.level == "FAIL"}, rep
 
     def test_t3_watchdog_is_not_a_job(self):
-        for script in (WATCH_0113, WATCH_012):
+        for script in (WATCH_0117, WATCH_0113, WATCH_012):
             agent, watchdog = self.launch_like_t3(script)
             fails, rep = self.procs(agent)
             self.assertNotIn(f"pid:{watchdog}", fails)
@@ -672,6 +675,18 @@ class Processes(Base):
         self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", WATCH_0113, "x"], agent))
         self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", "sleep 30"], agent))
         self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", WATCH_0113, "t3-claude"], os.getpid()))
+
+    def test_matcher_watchdog_assignments(self):
+        # 0.1.17 sets PATH in the watchdog before its read. Simple assignments
+        # pass; a command run there instead is not the launcher's shape.
+        agent, watchdog = self.launch_like_t3(WATCH_0117)
+        self.assertTrue(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", WATCH_0117, "t3-claude"], agent))
+        two = WATCH_0117.replace("TERM; PATH=", "TERM; LC_ALL=C; PATH=")
+        self.assertTrue(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", two, "t3-claude"], agent))
+        for other in ("TERM; PATH=$(sleep 30); ", "TERM; sleep 30; ", "TERM; PATH=a b; "):
+            script = WATCH_0117.replace("TERM; PATH=/usr/bin:/bin${PATH:+:$PATH}; ", other)
+            self.assertNotEqual(script, WATCH_0117)
+            self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", script, "t3-claude"], agent), other)
 
     def test_job_quoting_the_watchdog_still_fails(self):
         # Review finding F2: the watchdog's text as data in an ordinary job.
