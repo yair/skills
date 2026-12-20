@@ -1467,11 +1467,12 @@ def descendants(root):
 # the script with the watchdog; 0.1.13 puts a `read -r _ <&4` handshake first;
 # 0.1.17 sets PATH inside the watchdog before its read. Match the launcher's
 # shape, not the watchdog's text anywhere: the script opens with the watchdog,
-# which may make simple assignments (an unquoted word, no command substitution)
-# before its read, ends by exec'ing its arguments, and its $0 is t3-<agent>.
+# which may make simple assignments before its read (each value one unquoted
+# word: no quote, escape, command substitution, pipe, list or redirection),
+# ends by exec'ing its arguments, and its $0 is t3-<agent>.
 T3_GROUP_WATCH = re.compile(
     r"(?:read -r _ <&4 \|\| exit 1\nexec 4<&-\n)?"
-    r"\{ trap '' TERM; (?:[A-Za-z_][A-Za-z0-9_]*=[^;\s`()]*; )*"
+    r"\{ trap '' TERM; (?:[A-Za-z_][A-Za-z0-9_]*=[^;\s`()|&<>'\"\\]*; )*"
     r"read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; \}[^\n]*&\n"
     r".*\nexec \"\$@\" 3<&-\s*", re.S)
 

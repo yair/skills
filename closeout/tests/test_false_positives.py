@@ -683,7 +683,10 @@ class Processes(Base):
         self.assertTrue(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", WATCH_0117, "t3-claude"], agent))
         two = WATCH_0117.replace("TERM; PATH=", "TERM; LC_ALL=C; PATH=")
         self.assertTrue(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", two, "t3-claude"], agent))
-        for other in ("TERM; PATH=$(sleep 30); ", "TERM; sleep 30; ", "TERM; PATH=a b; "):
+        for other in ("TERM; PATH=$(sleep 30); ", "TERM; PATH=`id`; ", "TERM; sleep 30; ",
+                      "TERM; PATH=a b; ", "TERM; PATH=a|id; ", "TERM; PATH=a&&id; ",
+                      "TERM; PATH=a&id; ", "TERM; PATH=a>f; ", "TERM; PATH=a<f; ",
+                      "TERM; PATH=a\"; ", "TERM; PATH=a'; ", "TERM; PATH=a\\; "):
             script = WATCH_0117.replace("TERM; PATH=/usr/bin:/bin${PATH:+:$PATH}; ", other)
             self.assertNotEqual(script, WATCH_0117)
             self.assertFalse(self.co.t3_group_watch(watchdog, ["/bin/sh", "-c", script, "t3-claude"], agent), other)
