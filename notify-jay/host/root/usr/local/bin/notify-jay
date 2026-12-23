@@ -5,6 +5,9 @@
   some_command 2>&1 | notify-jay "backup failed"
   notify-jay --every 21600 --key disk-full "subject" ["body"]
   notify-jay --urgent "subject" ["body"]
+  notify-jay --ping "subject" ["body"]     on the phone now without sound, or never;
+                                           with --ping --sound it makes one
+  notify-jay --from NAME ...               [NAME] before the subject, not [HOST]
   notify-jay --unit NAME [--user-unit]     used by the notify-jay@ templates
   notify-jay --flush                       send what is queued (a timer does)
   notify-jay --check [--connect]           show the setup; sends nothing. With
@@ -21,6 +24,12 @@ What it does:
   - Sends it by mail. Telegram is used for --urgent, together with mail, and
     otherwise only when mail is not set up or fails (not even then on a host
     with TELEGRAM_STANDS_IN=no).
+  - --ping is for what Yair can read elsewhere, when only the moment counts. It
+    is one message on the phone, by Telegram, without sound unless --sound is
+    given too: never mailed, never queued, and lost if it cannot be sent now,
+    also with --urgent. "ping: ready" in --check says that this account can send
+    one here. An older notify-jay does not have that line, and would mail
+    "--ping" as a subject.
   - Queues what it could not send and sends it later, with the time it
     happened, for every account whose --flush timer runs. For any other
     account the notice is only journalled, and the next one is not throttled.
@@ -32,8 +41,8 @@ What it does:
     any piped input (--unit: 10 more, to read the journal): it exits 0
     whatever happens. The exception is NOTIFY_JAY_STRICT=1, for callers that
     retry by themselves until the mail is out: exit 1 when the mail was not
-    sent now. Then nothing is queued and Telegram does not stand in for mail.
-    A throttled notice exits 0.
+    sent now, or the ping was not. Then nothing is queued and Telegram does not
+    stand in for mail. A throttled notice exits 0, a throttled ping 1.
 
 A systemd unit opts in with this line in [Unit], system and user units alike:
   OnFailure=notify-jay@%n.service
@@ -54,7 +63,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1"
+VERSION = "2"
 # Overrides are for tests, and a privileged run ignores them: they name a
 # program to run and files to read.
 ENV = {} if os.geteuid() == 0 or os.geteuid() != os.getuid() else os.environ
@@ -131,6 +140,10 @@ def clip(text, head, tail):
         return text
     cut = f"[... {len(text) - head - tail} characters cut ...]"
     return f"{text[:head]}\n{cut}\n{text[len(text) - tail:]}"
+
+
+def tag(notice):
+    return f"[{notice['source']}]"
 
 
 def shorten(line, limit):
@@ -265,7 +278,7 @@ def send_mail(conf, state, notice, limit):
     msg = EmailMessage()
     msg["From"] = formataddr((HOST, conf["MAIL_FROM"]))
     msg["To"] = conf["MAIL_TO"]
-    msg["Subject"] = f"[{HOST}] {shorten(notice['subject'], 300)}"
+    msg["Subject"] = f"{tag(notice)} {shorten(notice['subject'], 300)}"
     msg["Date"] = formatdate(notice["time"], localtime=True)
     # The same on every try, so that a mail server can drop a second copy when
     # an acceptance was lost on the way back.
@@ -294,12 +307,12 @@ def send_telegram(conf, state, notice, limit):
         raise NotSetUp from None
     # Telegram refuses more than 4096 UTF-16 units. A journal ends with the
     # reason, so keep the end as well as the beginning.
-    text = f"[{HOST}] {shorten(notice['subject'], 200)}\n\n{clip(notice['body'], 500, 1200)}".strip()
+    text = f"{tag(notice)} {shorten(notice['subject'], 200)}\n\n{clip(notice['body'], 500, 1200)}".strip()
     try:
         request = urllib.request.Request(
             f"{conf.get('TELEGRAM_API', 'https://api.telegram.org')}/bot{token}/sendMessage",
             data=json.dumps({"chat_id": chat, "text": text,
-                             "disable_notification": not notice["urgent"],
+                             "disable_notification": not (notice["urgent"] or notice["sound"]),
                              "link_preview_options": {"is_disabled": True}}).encode(),
             headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=limit) as answer:
@@ -315,9 +328,10 @@ def send_telegram(conf, state, notice, limit):
 
 
 def send_override(conf, state, notice, limit):
-    subprocess.run([SENDER, "--subject", f"[{HOST}] {notice['subject']}"],
+    kind = ("ping-sound" if notice["sound"] else "ping") if notice["ping"] else "urgent" if notice["urgent"] else "notice"
+    subprocess.run([SENDER, "--subject", f"{tag(notice)} {notice['subject']}"],
                    input=notice["body"] + "\n", text=True, check=True, timeout=limit,
-                   stdout=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, env={**os.environ, "NOTIFY_JAY_KIND": kind})
 
 
 CHANNELS = {"mail": send_mail, "telegram": send_telegram, "override": send_override, "server": try_server}
@@ -394,6 +408,9 @@ def deliver(conf, state, notice, limits, began, on_sent=lambda: None):
 
     if SENDER:
         go("override")
+        return outcomes
+    if notice["ping"]:
+        go("telegram")                          # nothing stands in for a ping
         return outcomes
     if mail_resting(conf, state):
         outcomes["mail"] = "refused"
@@ -597,7 +614,8 @@ def flush(state, conf):
             try:
                 raw = json.load(fh)
                 notice = {"id": re.sub(r"[^\w-]", "_", str(raw["id"])), "subject": str(raw["subject"]),
-                          "body": str(raw["body"]), "urgent": bool(raw["urgent"]), "time": float(raw["time"])}
+                          "body": str(raw["body"]), "urgent": bool(raw["urgent"]), "time": float(raw["time"]),
+                          "ping": False, "sound": False, "source": str(raw.get("source") or HOST)}
                 when = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(notice["time"]))
             except Exception as exc:  # noqa: BLE001 - one bad file must not stop the rest
                 journal(f"dropped unreadable queue file {name}: {type(exc).__name__}", 3)
@@ -804,7 +822,7 @@ def unit_notice(unit, user):
 
 def check(conf, problems, state, ask_server):
     print(f"notify-jay {VERSION} on {HOST}, as {account()[0]}")
-    ready = 0
+    ready = []
     for channel, needed, secrets in (
             ("mail", ("MAIL_FROM", "MAIL_TO"), ("SMTP_PASSWORD_FILE",)),
             ("telegram", ("TELEGRAM_TOKEN_FILE", "TELEGRAM_CHAT_ID_FILE"),
@@ -819,10 +837,12 @@ def check(conf, problems, state, ask_server):
                     status = f"not usable: {exc}"
         if channel == "mail" and status == "ready" and mail_resting(conf, state):
             status = f"not usable: the server refused the password in {conf['SMTP_PASSWORD_FILE']}"
-        ready += status == "ready"
+        ready += [channel] if status == "ready" else []
         print(f"{channel}: {status}")
         if status.startswith("not usable"):
             problems.append(f"{channel} {status}")
+    # Callers look for exactly "ping: ready".
+    print(f"ping: {'ready' if 'telegram' in ready else 'not possible, it needs telegram'}")
     if not ready:
         problems.append("no channel is ready: notices are only journalled")
     if ask_server and conf.get("MAIL_FROM"):
@@ -845,12 +865,16 @@ def check(conf, problems, state, ask_server):
     return 1 if problems else 0
 
 
-def notify(conf, state, subject, body, every, key, urgent):
+def notify(conf, state, subject, body, every, key, urgent=False, ping=False, sound=False, source=""):
     subject = " ".join(subject.split()) or f"{HOST} notification"
     began, now = time.monotonic(), time.time()
     journal(f"{subject} — {body}" if body else subject)
+    if urgent and ping:
+        journal("--ping and --urgent together: only a ping, so no mail, and no sound without --sound")
+        urgent = False
+    source = shorten(" ".join(re.sub(r"[][]", " ", source).split()), 40) or HOST
     notice = {"id": f"{time.time_ns()}-{os.getpid()}", "subject": subject, "body": body,
-              "urgent": urgent, "time": now}
+              "urgent": urgent, "ping": ping, "sound": ping and sound, "source": source, "time": now}
 
     throttle = path = fh = None
     throttled = every > 0 and key
@@ -862,13 +886,13 @@ def notify(conf, state, subject, body, every, key, urgent):
                 if throttle.closed():
                     throttle.hold()
                     journal(f"throttled (not sent, key {key}, window {every}s): {subject}", 6)
-                    return 0
+                    return 1 if ping else 0     # see STRICT: 0 says that a ping went out
                 if throttle.held:
                     notice["body"] += (f"\n\n({throttle.held} more of these were journalled without"
                                        f" mail since the last one: {journal_hint()})")
             # The queue file first: being killed in between must not leave a
             # used window and nothing to send.
-            if not STRICT and not SENDER and os.path.exists(flush_marker(state)):
+            if not ping and not STRICT and not SENDER and os.path.exists(flush_marker(state)):
                 path, fh = enqueue(state, notice)
             if throttle:
                 throttle.use()
@@ -889,6 +913,9 @@ def notify(conf, state, subject, body, every, key, urgent):
         path = None
     if fh:
         fh.close()
+    if ping and not sent:
+        why = f"{account()[0]} has no usable bot on {HOST}" if outcomes.get("telegram") in ("absent", "denied") else "see above"
+        journal(f"ping lost, it is not sent later ({why}): {subject}", 5)
     if not sent and path:
         journal(f"queued, will be sent later: {subject}", 5)
     elif not sent and throttle:
@@ -903,7 +930,8 @@ def main(argv):
         text = f"running as root, so {' and '.join(IGNORED)} {'are' if len(IGNORED) > 1 else 'is'} ignored"
         print(f"notify-jay: {text}: whatever this sends is real", file=sys.stderr)
         journal(text)
-    every, key, urgent, unit, user_unit = 0, "", False, None, False
+    every, key, unit, user_unit = 0, "", None, False
+    how = {}
     while argv:
         option = argv[0]
         if option in ("-h", "--help"):
@@ -912,17 +940,19 @@ def main(argv):
         if option == "--":
             argv = argv[1:]
             break
-        if option in ("--every", "--key", "--unit"):
+        if option in ("--every", "--key", "--unit", "--from"):
             value = argv[1] if len(argv) > 1 else ""
             argv = argv[2:]
             if option == "--every":
                 every = int(value) if value.isascii() and value.isdigit() else 0
             elif option == "--key":
                 key = value
+            elif option == "--from":
+                how["source"] = value.encode("utf-8", "replace").decode()
             else:
                 unit = value
-        elif option == "--urgent":
-            urgent, argv = True, argv[1:]
+        elif option in ("--urgent", "--ping", "--sound"):
+            how[option[2:]], argv = True, argv[1:]
         elif option == "--user-unit":
             user_unit, argv = True, argv[1:]
         elif option in ("--flush", "--check"):
@@ -948,7 +978,7 @@ def main(argv):
         body = body.rstrip("\n")
     # Arguments that are not UTF-8 arrive as surrogates, which nothing can send.
     subject, body = (t.encode("utf-8", "replace").decode() for t in (subject, body))
-    return notify(conf, state_dir(), subject, body, every, key, urgent)
+    return notify(conf, state_dir(), subject, body, every, key, **how)
 
 
 if __name__ == "__main__":

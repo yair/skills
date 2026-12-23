@@ -17,8 +17,8 @@ SMTP_PASSWORD_FILE=/etc/notify-jay/mail.pass
 # b) Through this host's own mail server, with no login: leave out the three
 #    lines above. The default is then 127.0.0.1, port 25.
 
-# --- Telegram: for --urgent, and in place of mail that fails. Optional. ---
+# --- Telegram: for --urgent and --ping, and in place of mail that fails. Optional. ---
 # TELEGRAM_TOKEN_FILE=/etc/notify-jay/telegram-token
 # TELEGRAM_CHAT_ID_FILE=/etc/notify-jay/telegram-chat-id
-# TELEGRAM_STANDS_IN=no     only for --urgent: for a host whose callers send
+# TELEGRAM_STANDS_IN=no     only for --urgent and --ping: for a host whose callers send
 #                           Telegram themselves, or are meant to be mail only

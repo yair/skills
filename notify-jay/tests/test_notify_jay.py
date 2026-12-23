@@ -297,6 +297,19 @@ class Callers(Base):
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 2)
         self.assertEqual((self.smtp.got, self.telegram.got, self.queued()), ([], [], []))
 
+    def test_the_recorder_sees_what_kind_of_notice_it_is(self):
+        """golem's test of its UPS alerts had to replace notify-jay to see --urgent."""
+        sender = self.root / "sender"
+        sender.write_text('#!/bin/sh\ncat >/dev/null; echo "$NOTIFY_JAY_KIND $2" >>"$CALLS"\n')
+        sender.chmod(0o755)
+        env = {"NOTIFY_JAY_SENDER": str(sender), "CALLS": str(self.root / "calls"), "NOTIFY_JAY_KIND": "stale"}
+        for args in ((), ("--urgent",), ("--ping", "--from", "engine"), ("--sound", "--ping")):
+            self.assertEqual(self.run_it(*args, "s", "b", env=env), 0)
+        host = socket.gethostname().split(".")[0]
+        self.assertEqual((self.root / "calls").read_text().splitlines(),
+                         [f"notice [{host}] s", f"urgent [{host}] s", "ping [engine] s",
+                          f"ping-sound [{host}] s"])
+
     def test_a_stuck_sender_is_killed_with_its_children(self):
         sender = self.root / "sender"
         sender.write_text(f'#!/bin/sh\n(sleep 17; echo late >{self.root}/late)\n')
@@ -350,6 +363,70 @@ class Channels(Base):
         self.assertEqual((self.telegram.got, len(self.queued())), ([], 1))
         self.run_it("--urgent", "s", "b")
         self.assertEqual(len(self.telegram.got), 1)
+
+    def test_a_ping_is_quiet_and_only_on_the_phone(self):
+        for extra in ("", "TELEGRAM_STANDS_IN=no\n"):          # it does not stand in, it was asked for
+            self.conf(extra=extra)
+            self.assertEqual(self.run_it("--ping", "verdict to give", "link", env={"NOTIFY_JAY_STRICT": "1"}), 0)
+        self.assertEqual((len(self.telegram.got), self.smtp.connections, self.queued()), (2, 0, []))
+        body = self.telegram.got[0][1]
+        self.assertTrue(body["disable_notification"])
+        self.assertIn("verdict to give\n\nlink", body["text"])
+
+    def test_a_ping_makes_a_sound_only_when_asked(self):
+        """bakkies' tailnet-watch: on the phone with sound, about ten a day, and no mail."""
+        for order in (("--ping", "--sound"), ("--sound", "--ping")):
+            self.assertEqual(self.run_it(*order, "phone connected", "b"), 0)
+        self.assertEqual([body["disable_notification"] for _, body in self.telegram.got], [False, False])
+        self.assertEqual((self.smtp.connections, self.queued()), (0, []))
+        self.run_it("--sound", "s", "b")                        # alone it changes nothing
+        self.assertEqual((len(self.telegram.got), len(self.smtp.got)), (2, 1))
+        self.smtp.refuse = True
+        self.run_it("--sound", "s", "b")
+        self.assertTrue(self.telegram.got[-1][1]["disable_notification"])
+
+    def test_a_ping_comes_now_or_never(self):
+        strict = {"NOTIFY_JAY_STRICT": "1"}
+        args = ("--ping", "--every", "3600", "--key", "k", "s", "b")
+        self.telegram.refuse = True
+        self.assertEqual(self.run_it(*args), 0)                 # never fails its caller
+        self.assertEqual(self.run_it(*args, env=strict), 1)
+        self.assertIn("ping lost, it is not sent later (see above)", self.journal())
+        self.telegram.refuse = False
+        self.run_it("--flush")
+        self.assertEqual((self.telegram.got, self.queued()), ([], []))
+        self.assertEqual(self.run_it(*args, env=strict), 0)     # the window was given back
+        self.assertEqual(self.run_it(*args, env=strict), 1)     # throttled, so not sent
+        self.assertEqual(self.run_it(*args), 0)
+        self.assertEqual((len(self.telegram.got), self.smtp.connections), (1, 0))
+
+    def test_a_host_without_a_bot_does_not_claim_a_ping(self):
+        self.conf(telegram=False)
+        self.assertEqual(self.run_it("--ping", "s", "b", env={"NOTIFY_JAY_STRICT": "1"}), 1)
+        self.assertIn("has no usable bot", self.journal())
+        self.conf()
+        (self.root / "token").unlink()
+        self.assertEqual(self.run_it("--ping", "s", "b", env={"NOTIFY_JAY_STRICT": "1"}), 1)
+        self.assertEqual((self.smtp.connections, self.telegram.got, self.queued()), (0, [], []))
+
+    def test_a_ping_stays_a_ping_with_urgent(self):
+        for order in (("--ping", "--urgent"), ("--urgent", "--ping")):
+            self.run_it(*order, "s", "b")
+            self.assertIn("only a ping", self.journal())
+        self.assertTrue(all(body["disable_notification"] for _, body in self.telegram.got))
+        self.telegram.refuse = True
+        self.run_it("--ping", "--urgent", "s", "b")
+        self.assertEqual((len(self.telegram.got), self.smtp.connections, self.queued()), (2, 0, []))
+
+    def test_a_notice_can_name_another_source_than_the_host(self):
+        host = socket.gethostname().split(".")[0]
+        self.run_it("--urgent", "--from", "engine", "landing failed", "b")
+        self.assertIn("Subject: [engine] landing failed", self.smtp.got[0])
+        self.assertIn(f"From: {host} <", self.smtp.got[0])      # the host can still be seen
+        self.assertTrue(self.telegram.got[0][1]["text"].startswith("[engine] landing failed"))
+        for name, prefix in (("", host), ("a]\nb: [c", "a b: c"), ("x" * 60, "x" * 39 + "…")):
+            self.run_it("--ping", "--from", name, "s", "b")
+            self.assertTrue(self.telegram.got[-1][1]["text"].startswith(f"[{prefix}] s\n"), prefix)
 
     def test_missing_password_file_means_no_mail_yet(self):
         self.conf(extra=f"SMTP_PASSWORD_FILE={self.root}/none\n")
@@ -466,6 +543,20 @@ class Queue(Base):
         self.assertEqual(self.queued(), [])
         self.run_it("--every", "3600", "--key", "k", "lost?", "body")
         self.assertEqual(len(self.smtp.got), 1)                 # queued counted as told
+
+    def test_the_source_survives_the_queue(self):
+        self.smtp.refuse = self.telegram.refuse = True
+        self.run_it("--from", "engine", "named", "b")
+        self.run_it("older", "b")
+        old = self.queued()[1]                                  # as the version before --from wrote it
+        raw = json.loads(old.read_text())
+        del raw["source"], raw["ping"]
+        old.write_text(json.dumps(raw))
+        self.smtp.refuse = False
+        self.run_it("--flush")
+        host = socket.gethostname().split(".")[0]
+        self.assertEqual([re.search("Subject: (.*)", m)[1].strip() for m in self.smtp.got],
+                         ["[engine] named", f"[{host}] older"])
 
     def test_a_notice_waits_for_the_secret_files(self):
         for name in ("token", "chat"):
@@ -664,6 +755,7 @@ class Safety(Base):
     def test_check(self):
         self.assertEqual(self.run_it("--check"), 0)
         self.assertIn("mail: ready", self.out)
+        self.assertIn("ping: ready", self.out.splitlines())     # Engine looks for this very line
         os.utime(self.state / ".flushed", (0, 0))
         self.assertEqual(self.run_it("--check"), 1)
         self.assertIn("no --flush for over a day", self.out)
@@ -671,6 +763,7 @@ class Safety(Base):
         (self.root / "token").unlink()
         self.assertEqual(self.run_it("--check"), 1)
         self.assertIn("telegram: not usable", self.out)
+        self.assertNotIn("ping: ready", self.out)
         self.assertEqual((self.smtp.got, self.telegram.got), ([], []))
         self.conf(mail=False, telegram=False)
         self.assertEqual(self.run_it("--check"), 1)

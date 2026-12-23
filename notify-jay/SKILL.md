@@ -2,10 +2,11 @@
 name: notify-jay
 description: >
   The one way for any script, job, unit or genius to notify Yair, on every host: the
-  fleet's notifier, `notify-jay` (mail, Telegram when urgent, a queue while offline,
-  at most one notice per problem per window). Use when a script, cron job or systemd unit
-  should report its failure, when about to call sendmail, curl smtp://, the Telegram
-  API or notify-send to reach Yair, when adding `OnFailure=notify-jay@%n.service`,
+  fleet's notifier, `notify-jay` (mail, Telegram when urgent, a quiet ping, a queue
+  while offline, at most one notice per problem per window). Use when a script, cron
+  job or systemd unit should report its failure, when about to call sendmail, curl
+  smtp://, the Telegram API or notify-send to reach Yair, when adding
+  `OnFailure=notify-jay@%n.service`,
   when asked to "mail me if this breaks" or "alert me when this job fails",
   when a notice is noisy, unclear, duplicated or missing, or when a host admin
   installs, updates or adopts notify-jay in place of the host's own copy
@@ -65,13 +66,27 @@ only, and the same unit reports at most once in six hours.
 - **`--urgent` is for what cannot wait until Yair next looks at mail**: data at
   risk, a dying disk, the house without power. It also goes to Telegram, with
   sound, if the host has a bot. If in doubt, it is not urgent.
+- **`--ping` only says "look now"**, for something Yair can read elsewhere anyway:
+  one message on the phone without sound, now or never. It is not mailed, not queued,
+  and lost if it cannot be sent, so never use it for a failure, and not together with
+  `--urgent`, which it overrules. Engine's "verdict to give" is the example. If several
+  hosts could send it, set `NOTIFY_JAY_STRICT=1`: exit 1 means that this host did not
+  send it now, and another may.
+- `--ping --sound` is the same with a sound. Only where Yair asked for one: bakkies'
+  "a phone joined the tailnet" is the example.
+- Before relying on `--ping`, look for the line `ping: ready` in `notify-jay --check`,
+  run as the account that will notify. A host without a bot does not say it, nor does
+  an older notify-jay, which would mail "--ping" as a subject.
+- `--from NAME` puts `[NAME]` before the subject instead of the host. Only for what
+  concerns the whole fleet, whichever host happens to send it.
 - **It never fails its caller:** exit 0 whatever happens, at most about 16
   seconds after any piped input ends. What cannot be sent now is sent later,
   for accounts that have the flush timer (`--check` says "last flush") and can
   write their state directory. Otherwise it stays in the journal.
 - A caller that keeps its own record and retries until the mail is out sets
   `NOTIFY_JAY_STRICT=1`: exit 1 when the mail was not sent, and then nothing is
-  queued and Telegram does not stand in. A throttled notice exits 0.
+  queued and Telegram does not stand in. A throttled notice exits 0. With `--urgent`
+  it is still about the mail: exit 0 does not say that the phone rang.
 - Never put a secret in a notice. It is mailed and stays in the journal.
 
 `notify-jay --help` has the rest.

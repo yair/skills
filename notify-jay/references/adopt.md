@@ -24,7 +24,7 @@ and unit names are those of the older copies.
   cannot write its state directory cannot remember a refusal: it tries the password
   again with every notice, and mail servers ban a host for that. So replace a
   refused password at once.
-- `--urgent`, and Telegram if the host has a bot.
+- `--urgent` and `--ping`, and Telegram if the host has a bot.
 
 ## 1. List what notifies today
 
@@ -82,7 +82,13 @@ Look hard at:
   `bash -n`, run it from the repository, or list it for drift. The script writes to
   the journal's socket itself, so a stubbed `logger` no longer keeps a test out of the
   journal: set `NOTIFY_JAY_JOURNAL=/nonexistent` there. `NOTIFY_JAY_SENDER=PROGRAM`
-  replaces the real channels, with `--subject SUBJECT` and the body piped in.
+  replaces the real channels, with `--subject SUBJECT` and the body piped in, and
+  `NOTIFY_JAY_KIND` set to `notice`, `urgent`, `ping` or `ping-sound`.
+- **A service account that reaches notify-jay through sudo**, such as the UPS daemon's.
+  sudo drops the environment, so a recorder does not work there. This proves the way
+  without sending anything:
+  `sudo -u ACCOUNT sudo -n -u OWNER /usr/local/bin/notify-jay --check`. The sudoers rule
+  must allow it.
 
 ## 2. Write the settings
 
