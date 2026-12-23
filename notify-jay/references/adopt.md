@@ -97,7 +97,9 @@ does not. Afterwards:
 
 First take the kit's files (the paths under `host/root/`) out of your deployer
 and its drift check, or the two will undo each other; keep your `OnFailure=`
-drop-ins. Add `sudo /usr/local/sbin/notify-jay-kit check` to the drift check. Then:
+drop-ins. Add `sudo /usr/local/sbin/notify-jay-kit check` to the drift check. From
+the switch until that change has landed, do not run the deployer from your main
+checkout: it still has the old copy and would put it back over the kit's. Then:
 
     sudo apt install git openssl curl
     cd "$(mktemp -d)" &&
@@ -110,6 +112,11 @@ drop-ins. Add `sudo /usr/local/sbin/notify-jay-kit check` to the drift check. Th
 `install` takes half a minute: it runs the tests first. It keeps what it replaces.
 If it fails, the old copy is back in place. It turns on the flush timers, root's
 and every account's, and the daily update.
+
+Give the host's agents the skill too, or they will not know how to use it:
+
+    ln -s ~/w/skills/notify-jay ~/.claude/skills/notify-jay
+    ln -s ~/w/skills/notify-jay ~/.codex/skills/notify-jay
 
 **Leave the old sender and helpers where they are for now** (`*-sendmail`,
 `user-unit-tail`): the old copy cannot mail without them, and "Undoing it" brings

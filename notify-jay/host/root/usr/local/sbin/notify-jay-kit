@@ -151,12 +151,12 @@ def listed(version):
 
 
 def release(version):
-    """{path on the host: contents}, and only if all of it is there and right:
-    what is missing here would be deleted from the host."""
+    """{path on the host: contents}, and only if the copy and its list agree on
+    every file: what is missing here would be deleted from the host."""
     files = kept(RELEASES / version / LAYOUT)
-    if any(name not in files or digest(files[name]) != value for name, value in listed(version).items()):
+    if NOTIFIER not in files or {name: digest(data) for name, data in files.items()} != listed(version):
         raise damaged(version)
-    return {name: files[name] for name in listed(version)}
+    return files
 
 
 def damaged(version):
@@ -265,6 +265,18 @@ def in_user_managers(*args):
             systemctl("--user", f"--machine={name}@", *args)
         except Failed as exc:       # a login that is just ending, for one
             print(f"warning: {name}'s systemd did not take \"{' '.join(args)}\": {exc}")
+
+
+def user_timers():
+    """What is wrong with the flush timers of the accounts."""
+    def says(*args):        # its answer, also when that comes with an exit code
+        return subprocess.run(["/usr/bin/systemctl", *args, f"{FLUSH}.timer"], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=60).stdout.strip()
+    found = [] if says("--global", "is-enabled") == "enabled" else \
+        [f"{FLUSH}.timer is not enabled for the accounts' own systemd"]
+    # A manager that is just ending gives no answer: nothing wrong with that.
+    return found + [f"{FLUSH}.timer of {name} is not running" for name in user_managers()
+                    if says("--user", f"--machine={name}@", "is-active") in ("inactive", "failed")]
 
 
 def put(files, leave=()):
@@ -487,6 +499,7 @@ def check():
                 on = not subprocess.run(["/usr/bin/systemctl", verb, "-q", f"{unit}.timer"]).returncode
                 if on != wanted:
                     found.append(f"{unit}.timer: {verb} says {'yes' if on else 'no'}")
+        found += user_timers()
     # Never run, as root, a file that is not the one we put there.
     with contextlib.suppress(Failed):
         if same(NOTIFIER, listed(current).get(NOTIFIER)) and not healthy()[1]:
@@ -520,9 +533,10 @@ def remove():
     current = load().get("current")
     if not current:
         raise Failed("not installed")
-    before, ours, leave = kept(BEFORE), {}, []
-    with contextlib.suppress(Failed):
-        ours = listed(current)
+    before, leave = kept(BEFORE), []
+    ours = {name: digest(data) for name, data in kept(RELEASES / current / LAYOUT).items()}
+    with contextlib.suppress(Failed):       # the list is right if the two differ, and one may be gone
+        ours.update(listed(current))
     for name in FILES:
         path = ROOT / name
         # The second case is a remove that was cut off, and is run again.

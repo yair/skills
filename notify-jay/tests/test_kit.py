@@ -401,6 +401,9 @@ class Update(Kit):
         for harm in (lambda: (copy / "host/root" / TIMER).unlink(),
                      lambda: (copy / "host/root" / NOTIFIER).write_text("half"),
                      lambda: (copy / "files.json").unlink(),
+                     lambda: (copy / "files.json").write_text("{}"),
+                     lambda: self.unlist(copy, TIMER),
+                     lambda: self.unlist(copy, NOTIFIER),
                      lambda: shutil.rmtree(copy)):
             harm()
             self.assertEqual(self.kit("check"), 1)
@@ -411,11 +414,22 @@ class Update(Kit):
             self.assertEqual(self.host_files(), before)
             shutil.rmtree(self.root)
             shutil.copytree(whole, self.root)
-        (copy / "host/root" / TIMER).unlink()
-        self.ok("remove")                                       # the way to repair it
-        self.assertFalse((self.root / TIMER).exists())
-        self.install()
-        self.ok("check")
+        for harm in (lambda: (copy / "host/root" / TIMER).unlink(),
+                     lambda: (copy / "files.json").unlink(),
+                     lambda: self.unlist(copy, TIMER)):
+            harm()
+            self.ok("remove")                                   # the way to repair it
+            self.assertFalse((self.root / TIMER).exists())
+            self.assertNotIn("left alone", self.out)
+            self.install()
+            self.ok("check")
+            copy = self.data / "releases" / self.state()["current"]
+
+    def unlist(self, copy, name):
+        path = copy / "files.json"
+        files = json.loads(path.read_text())
+        del files[name]
+        path.write_text(json.dumps(files))
 
     def test_check_sees_that_rollback_would_fail(self):
         first = self.state()["current"]

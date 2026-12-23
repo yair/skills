@@ -403,7 +403,12 @@ class Channels(Base):
         self.telegram.refuse = False
         self.run_it("--flush", env=env)
         self.assertEqual((len(self.telegram.got), self.queued(), len(self.smtp.logins)), (3, [], 1))
-        self.assertIn("Mail from", self.telegram.got[0][1]["text"])
+        self.assertIn("tried again after a week, or as soon as that file changes", self.telegram.got[0][1]["text"])
+        mark = self.state / ".mail-refused"                     # and that is what it does
+        when, stamp = mark.read_text().split()
+        mark.write_text(f"{int(when) - 8 * 86400} {stamp}")
+        self.run_it("s", "b", env=env)
+        self.assertEqual(len(self.smtp.logins), 2)
         self.smtp.login_ok = True
         (self.root / "pass").write_text(PASSWORD)               # a new password file
         self.run_it("s", "b", env=env)

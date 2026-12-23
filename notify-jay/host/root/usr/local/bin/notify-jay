@@ -387,7 +387,8 @@ def deliver(conf, state, notice, limits, began, on_sent=lambda: None):
         extra = ""
         if outcomes["mail"] == "refused":
             extra = (f"\n\n(Mail from {HOST} is off: the server refused the password in"
-                     f" {conf['SMTP_PASSWORD_FILE']}. It is tried again when that file changes.)")
+                     f" {conf['SMTP_PASSWORD_FILE']}. It is tried again after a week, or as soon as that"
+                     " file changes.)")
         go("telegram", extra)
     return outcomes
 
