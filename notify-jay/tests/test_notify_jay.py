@@ -777,7 +777,8 @@ class Safety(Base):
                 return failed if "json" in cmd and "--since" not in cmd and len(slept) >= arrives else ""
             module = self.notifier(answers)
             with unittest.mock.patch.dict(os.environ, MONITOR_UNIT="x.service", MONITOR_INVOCATION_ID="abc"), \
-                    unittest.mock.patch.object(module.time, "sleep", slept.append):
+                    unittest.mock.patch.object(module.time, "sleep", slept.append), \
+                    unittest.mock.patch.object(module.time, "monotonic", lambda slept=slept: sum(slept)):
                 _, body, _ = module.unit_notice("x", True)
             self.assertEqual(len(slept), waits)
             self.assertEqual("]: Failed" in body, arrives < 99)
@@ -805,12 +806,29 @@ class Safety(Base):
                 (failure("old"), 4, "new", 5),          # an older failure at first, for two seconds
                 (failure("old"), 4, "running", 9)):     # and by now it has started again
             slept.clear()
-            with unittest.mock.patch.object(module.time, "sleep", slept.append):
+            with unittest.mock.patch.object(module.time, "sleep", slept.append), \
+                    unittest.mock.patch.object(module.time, "monotonic", lambda: sum(slept)):
                 title, body, _ = module.unit_notice("x", True)
             self.assertIn("user unit failed: ", title)
             self.assertIn("(new)", body)
             self.assertIn("]: Failed new", body)
             self.assertEqual(len(slept), waits)
+
+    def test_a_slow_journal_leaves_time_for_the_excerpt(self):
+        clock, asked = [0], []
+
+        def answers(cmd, _limit):
+            if "--sync" in cmd:
+                return "(journalctl failed, exit 1: Permission denied)\n"
+            clock[0] += 0.7
+            asked.append((clock[0], cmd))
+            return ""
+        module = self.notifier(answers)
+        with unittest.mock.patch.object(module.time, "sleep", lambda s: clock.append(clock.pop() + s)), \
+                unittest.mock.patch.object(module.time, "monotonic", lambda: clock[0]):
+            module.unit_notice("x", True)
+        excerpt, = [at for at, cmd in asked if "80" in cmd]
+        self.assertLess(excerpt, module.UNIT_TIME - 1)
 
     def test_root_says_which_settings_it_ignores(self):
         names = ("NOTIFY_JAY_CONF", "NOTIFY_JAY_STATE", "NOTIFY_JAY_JOURNAL", "NOTIFY_JAY_SENDER")
