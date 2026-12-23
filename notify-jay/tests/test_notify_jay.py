@@ -682,6 +682,42 @@ class Safety(Base):
         self.assertIn("user unit failed:", mail)
         self.assertIn("systemctl --user status no-such-thing@x.service", mail.replace("=\r\n", ""))
 
+    def test_unit_notice_says_only_what_is_known(self):
+        loader = importlib.machinery.SourceFileLoader("notifier", str(SCRIPT))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader("notifier", loader))
+        loader.exec_module(module)
+        entry = json.dumps({"UNIT_RESULT": "exit-code", "INVOCATION_ID": "abc"})
+        for found, lines, shown, subject, inside in (
+                (entry, "why\n", "Result=success", "unit failed: x.service", "Journal of the failed run:\n\nwhy"),
+                ("", "a line\n", "Result=exit-code", "unit failed: x.service", "about it:\n\na line"),
+                ("", "a line\n", "Result=success", "unit reported as failed, but it looks fine: x.service", "the last one went well"),
+                ("", "-- No entries --\n", "Result=exit-code", "unit failed: x.service", "has nothing about it that")):
+            def answers(cmd, _limit, found=found, lines=lines, shown=shown):
+                if "json" in cmd:
+                    return found
+                if "StandardOutput" in cmd:
+                    return "append\n"
+                return f"LoadState=loaded\n{shown}\n" if "show" in cmd else lines
+            module.output_of = answers
+            title, body, _ = module.unit_notice("x", False)
+            self.assertEqual(title, subject)
+            self.assertIn(inside, body)
+            self.assertNotIn("No entries", body)
+            self.assertIn("(StandardOutput=append)", body)
+
+    def test_check_connect(self):
+        env = self.tls()
+        self.assertEqual(self.run_it("--check", "--connect", env=env), 0, self.out)
+        self.assertIn("its certificate is valid for mail.example.org", self.out)
+        self.assertEqual(self.run_it("--check", "--connect"), 1)        # signed by nobody we trust
+        self.assertIn("the mail server cannot be used", self.out)
+        self.assertEqual(self.run_it("--check"), 0)                     # which plain --check does not ask
+        env = self.tls("other.example.org")
+        self.assertEqual(self.run_it("--check", "--connect", env=env), 1)
+        self.conf()                                                     # a server without a password
+        self.assertEqual(self.run_it("--check", "--connect"), 0, self.out)
+        self.assertEqual((self.smtp.got, self.smtp.logins), ([], []))
+
 
 def parallel():
     from concurrent.futures import ThreadPoolExecutor

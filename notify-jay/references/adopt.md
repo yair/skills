@@ -27,13 +27,24 @@ and unit names are those of the older copies.
 
 ## 1. List what notifies today
 
-In the host's repository:
+Start with what has notified. It is the most honest list of callers, and shows how
+often the old sender failed. Each account has its own journal:
+
+    sudo journalctl -t notify-jay --since -180d -o cat
+    journalctl --user -t notify-jay --since -180d -o cat
+
+Then what would: every loaded unit that opted in, and the same with `--user`:
+
+    systemctl show '*' -p Id -p OnFailure | grep -B1 'OnFailure=.*notify'
+
+Then the host's repository, and the host, for what is in no repository:
 
     grep -rnE 'notify-jay|[a-z]+-sendmail|user-unit-tail|[a-z]+-telegram' . --exclude-dir=.git
+    sudo grep -rlE 'notify-jay|NOTIFY_CMD' /etc /var/spool/cron /usr/local ~/.config/systemd ~/.local/bin 2>/dev/null
 
-and on the host, for what is in no repository:
-
-    sudo grep -rl notify-jay /etc/systemd /etc/cron* /var/spool/cron /usr/local ~/.config/systemd 2>/dev/null
+Two callers come from shared repositories, so expect them on any host: the dotfiles'
+`chezmoi-autoupdate-notify`, and the Buzz host kit's `NOTIFY_CMD`, which pipes the
+body in and also runs as an ordinary account from a system service.
 
 Sort each into **stays** (calls `notify-jay`, or uses `OnFailure=`), **goes** (the
 copy, its sender, its templates, and their lines in your deployer and tests),
@@ -42,7 +53,9 @@ units, smartd or cron loses only the kit's files, not those duties. A deployer
 may install a template through a wildcard: check that too. Look hard at:
 
 - **Accounts other than root and yours**, such as the UPS daemon's. Each must be
-  able to read the secrets, or its notices are only journalled.
+  able to read the secrets, or its notices are only journalled. A service account
+  has no systemd of its own, so no flush timer: what it cannot send at once stays in
+  the journal, as before.
 - **Sandboxed units.** With no writable state (`ProtectSystem=strict`,
   `DynamicUser=`) there is no throttle and no queue, but the notice is sent.
   `RestrictAddressFamilies=` must allow `AF_UNIX`, `AF_INET` and `AF_INET6`.
@@ -51,7 +64,10 @@ may install a template through a wildcard: check that too. Look hard at:
   `TELEGRAM_STANDS_IN=no`, or a failed mail becomes two messages.
 - **Other uses of the old sender**, for HTML or other recipients.
 - **Your tests and checks** that run the script with `bash`, check it with
-  `bash -n`, run it from the repository, or list it for drift.
+  `bash -n`, run it from the repository, or list it for drift. The script writes to
+  the journal's socket itself, so a stubbed `logger` no longer keeps a test out of the
+  journal: set `NOTIFY_JAY_JOURNAL=/nonexistent` there. `NOTIFY_JAY_SENDER=PROGRAM`
+  replaces the real channels, with `--subject SUBJECT` and the body piped in.
 
 ## 2. Write the settings
 
@@ -77,9 +93,11 @@ This replaces nothing. From your up-to-date `~/w/skills`:
     sudo install -m 0755 host/root/usr/local/bin/notify-jay /usr/local/bin/notify-jay-new
     notify-jay-new --check
     sudo /usr/local/bin/notify-jay-new --check
-    sudo -u ACCOUNT /usr/local/bin/notify-jay-new --check       # each other account
+    sudo -u ACCOUNT /usr/local/bin/notify-jay-new --check       # each other one that notifies
+    notify-jay-new --check --connect        # the server's certificate; never logs in
 
-Every `--check` must say "mail: ready". Only then send one real mail:
+Every `--check` must say "mail: ready". (An account that never notifies may say "not
+usable": leave it so, rather than show it the secrets.) Only then send one real mail:
 
     NOTIFY_JAY_STRICT=1 notify-jay-new "test of the new notify-jay" "Nothing is wrong."; echo $?
 
@@ -87,10 +105,21 @@ It must print 0. If not, stop and read `journalctl --user -t notify-jay -n 5`.
 **If the login was refused, do not try again** before you know why: the mail
 server bans the host after a few refusals.
 
-Then run your callers' own tests against `notify-jay-new` (run it directly, not
-through `bash`), and one sandboxed caller in its real sandbox, for example with a
-drop-in for a single run. Report what broke, and what the old copy did that this
-does not. Afterwards:
+Then, with your own account:
+
+- Your callers' own tests against `notify-jay-new`, run directly, not through `bash`.
+- The forms in which callers call it, with `NOTIFY_JAY_SENDER` set to a program that
+  only records. **Never with `sudo`: root ignores those settings, and sends a real
+  mail.** It says so when that happens.
+- One caller with a time limit of its own, under that limit, against a server that does
+  not answer: `NOTIFY_JAY_CONF` naming a copy of the settings with
+  `SMTP_HOST=10.255.255.1` and a password file with nothing real in it.
+- One sandboxed caller in its real sandbox, for example with a drop-in for a single
+  run. If the host has none, `systemd-run` with `-p ProtectSystem=strict` will do. This
+  sends a real mail.
+
+Report what broke, what the old copy did that this does not, and which mails were only
+tests. Afterwards:
 `sudo rm /usr/local/bin/notify-jay-new`.
 
 ## 4. Switch

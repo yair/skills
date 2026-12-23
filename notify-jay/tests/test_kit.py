@@ -404,6 +404,7 @@ class Update(Kit):
                      lambda: (copy / "files.json").write_text("{}"),
                      lambda: self.unlist(copy, TIMER),
                      lambda: self.unlist(copy, NOTIFIER),
+                     lambda: self.lose_the_notifier(copy),
                      lambda: shutil.rmtree(copy)):
             harm()
             self.assertEqual(self.kit("check"), 1)
@@ -424,6 +425,10 @@ class Update(Kit):
             self.install()
             self.ok("check")
             copy = self.data / "releases" / self.state()["current"]
+
+    def lose_the_notifier(self, copy):
+        self.unlist(copy, NOTIFIER)
+        (copy / "host/root" / NOTIFIER).unlink()
 
     def unlist(self, copy, name):
         path = copy / "files.json"

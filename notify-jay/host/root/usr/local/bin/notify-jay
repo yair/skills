@@ -7,7 +7,9 @@
   notify-jay --urgent "subject" ["body"]
   notify-jay --unit NAME [--user-unit]     used by the notify-jay@ templates
   notify-jay --flush                       send what is queued (a timer does)
-  notify-jay --check                       show the setup; sends nothing
+  notify-jay --check [--connect]           show the setup; sends nothing. With
+                                           --connect, also ask the mail server for
+                                           its certificate; it never logs in
 
 Write for a person reading mail: say what failed, what it affects, and what to
 do or where to look next. If you have a JSON blob or a stack trace, put a line
@@ -56,6 +58,8 @@ VERSION = "1"
 # Overrides are for tests, and a privileged run ignores them: they name a
 # program to run and files to read.
 ENV = {} if os.geteuid() == 0 or os.geteuid() != os.getuid() else os.environ
+IGNORED = [] if ENV else [k for k in ("NOTIFY_JAY_CONF", "NOTIFY_JAY_STATE", "NOTIFY_JAY_JOURNAL",
+                                      "NOTIFY_JAY_SENDER") if k in os.environ]
 CONF = ENV.get("NOTIFY_JAY_CONF", "/etc/notify-jay/notify-jay.conf")
 JOURNAL = ENV.get("NOTIFY_JAY_JOURNAL", "/run/systemd/journal/socket")
 SENDER = ENV.get("NOTIFY_JAY_SENDER")       # replaces every channel, and the queue
@@ -213,11 +217,38 @@ def log_in(smtp, state, stamp):
             raise LoginRefused(f"the server answered {exc.smtp_code} to the login") from None
 
 
+def connect(conf, limit):
+    """To the mail server; before a login only over TLS, to the server meant."""
+    import smtplib
+    import ssl
+    login = bool(conf.get("SMTP_PASSWORD_FILE"))
+    host = conf.get("SMTP_HOST", "127.0.0.1")
+    smtp = smtplib.SMTP(host, int(conf.get("SMTP_PORT", "587" if login else "25")), timeout=limit)
+    if login:
+        # Never hand the password to a server that is not the one meant: away
+        # from home, a short host name can resolve to anything.
+        name = conf.get("SMTP_TLS_NAME", host)
+
+        class Named(ssl.SSLContext):
+            def wrap_socket(self, sock, **kw):
+                return super().wrap_socket(sock, **{**kw, "server_hostname": name})
+
+        context = Named(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_default_certs()
+        smtp.starttls(context=context)
+    smtp.ehlo()
+    return smtp
+
+
+def try_server(conf, state, notice, limit):
+    """For --check --connect: everything but the login and the message."""
+    connect(conf, limit).quit()
+
+
 def send_mail(conf, state, notice, limit):
     if not (conf.get("MAIL_FROM") and conf.get("MAIL_TO")):
         raise NotSetUp
     import smtplib
-    import ssl
     from email.message import EmailMessage
     from email.utils import formataddr, formatdate
 
@@ -240,21 +271,8 @@ def send_mail(conf, state, notice, limit):
     # an acceptance was lost on the way back.
     msg["Message-ID"] = f"<{notice['id']}.notify-jay@{conf['MAIL_FROM'].rpartition('@')[2]}>"
     msg.set_content(clip(notice["body"], 50000, 150000) + "\n")
-    host = conf.get("SMTP_HOST", "127.0.0.1")
-    smtp = smtplib.SMTP(host, int(conf.get("SMTP_PORT", "587" if password else "25")), timeout=limit)
+    smtp = connect(conf, limit)
     if password:
-        # Never hand the password to a server that is not the one meant: away
-        # from home, a short host name can resolve to anything.
-        name = conf.get("SMTP_TLS_NAME", host)
-
-        class Named(ssl.SSLContext):
-            def wrap_socket(self, sock, **kw):
-                return super().wrap_socket(sock, **{**kw, "server_hostname": name})
-
-        context = Named(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_default_certs()
-        smtp.starttls(context=context)
-        smtp.ehlo()
         smtp.user, smtp.password = conf.get("SMTP_USER", conf["MAIL_FROM"]), password
         log_in(smtp, state, stamp)
     try:
@@ -302,7 +320,7 @@ def send_override(conf, state, notice, limit):
                    stdout=subprocess.DEVNULL)
 
 
-CHANNELS = {"mail": send_mail, "telegram": send_telegram, "override": send_override}
+CHANNELS = {"mail": send_mail, "telegram": send_telegram, "override": send_override, "server": try_server}
 
 
 def attempt(name, conf, state, notice, limit, on_sent):
@@ -664,21 +682,31 @@ def unit_notice(unit, user):
         match = [f"{prefix}UNIT={unit}"]
     lines = ask(*journalctl, "--no-pager", "-n", "80", *match)
     who = account()[0]
+    if not run and lines.strip() in ("", "-- No entries --"):
+        what, lines = f"The journal has nothing about it that {who} can read", ""
     whose = f"user unit {unit} (of {who})" if user else f"unit {unit}"
-    body = (f"The systemd {whose} failed on {HOST}{f' ({result})' if result else ''}.\n"
-            f"Look at it with: systemctl {'--user ' if user else ''}status {unit}\n\n{what}:\n\n{lines}")
+    # Somebody trying this by hand must not get a convincing false alarm. It is
+    # still sent: with Restart= a unit that did fail can be running again.
+    fine = not run and set(ask(*systemctl, "show", "-p", "LoadState", "-p", "Result", unit).split()) == {
+        "LoadState=loaded", "Result=success"}
+    body = (f"notify-jay was asked to report that the systemd {whose} failed on {HOST}. But the journal shows"
+            " no failed run, and systemd says that the last one went well.\n" if fine else
+            f"The systemd {whose} failed on {HOST}{f' ({result})' if result else ''}.\n")
+    body += f"Look at it with: systemctl {'--user ' if user else ''}status {unit}\n\n{what}"
+    body += f":\n\n{lines}" if lines else ".\n"
     stdout = ask(*systemctl, "show", "-p", "StandardOutput", "--value", unit).strip()
     if stdout and not stdout.startswith(("journal", "inherit", "kmsg", "(")):
         # Only say so. t3code's log, for one, can hold a pairing token.
-        body += f"\nNote: its own output goes to {stdout}, so it is not included here.\n"
+        body += f"\nNote: its own output does not go to the journal (StandardOutput={stdout}), so it is not here.\n"
+    says = "reported as failed, but it looks fine:" if fine else "failed:"
     if user:
-        return f"user unit failed: {who}/{unit}", body, f"user-{who}-unit-{unit}"
-    return f"unit failed: {unit}", body, f"unit-{unit}"
+        return f"user unit {says} {who}/{unit}", body, f"user-{who}-unit-{unit}"
+    return f"unit {says} {unit}", body, f"unit-{unit}"
 
 
 # --- the command line ------------------------------------------------------
 
-def check(conf, problems, state):
+def check(conf, problems, state, ask_server):
     print(f"notify-jay {VERSION} on {HOST}, as {account()[0]}")
     ready = 0
     for channel, needed, secrets in (
@@ -701,6 +729,13 @@ def check(conf, problems, state):
             problems.append(f"{channel} {status}")
     if not ready:
         problems.append("no channel is ready: notices are only journalled")
+    if ask_server and conf.get("MAIL_FROM"):
+        outcome, detail = attempt("server", conf, state, None, FIRST_TRY["mail"], lambda: None)
+        name = conf.get("SMTP_TLS_NAME", conf.get("SMTP_HOST", ""))
+        good = f"answers, and its certificate is valid for {name}" if conf.get("SMTP_PASSWORD_FILE") else "answers"
+        print(f"mail server: {good if outcome == 'sent' else detail}")
+        if outcome != "sent":
+            problems.append(f"the mail server cannot be used: {detail}")
     print(f"queued: {len(queued(queue_dir(state)))} ({queue_dir(state)})")
     try:
         last = os.stat(flush_marker(state)).st_mtime
@@ -767,6 +802,11 @@ def notify(conf, state, subject, body, every, key, urgent):
 
 
 def main(argv):
+    if IGNORED:
+        # Whoever sets these wants a test, and is about to get the real thing.
+        text = f"running as root, so {' and '.join(IGNORED)} {'are' if len(IGNORED) > 1 else 'is'} ignored"
+        print(f"notify-jay: {text}: whatever this sends is real", file=sys.stderr)
+        journal(text)
     every, key, urgent, unit, user_unit = 0, "", False, None, False
     while argv:
         option = argv[0]
@@ -792,7 +832,7 @@ def main(argv):
         elif option in ("--flush", "--check"):
             conf, problems = load_conf()
             if option == "--check":
-                return check(conf, problems, state_dir())
+                return check(conf, problems, state_dir(), argv[1:2] == ["--connect"])
             flush(state_dir(), conf)
             return 0
         else:
