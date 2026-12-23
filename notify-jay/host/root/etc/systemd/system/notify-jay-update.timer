@@ -2,7 +2,9 @@
 Description=Update notify-jay daily
 
 [Timer]
-OnCalendar=daily
+# In the daytime: nights are for patching and reboots, and somebody is awake to
+# read that an update failed.
+OnCalendar=*-*-* 10:00
 RandomizedDelaySec=6h
 Persistent=true
 

@@ -1,21 +1,33 @@
 ---
 name: notify-jay
 description: >
-  Tell Yair that something on a host needs attention, with the fleet's one notifier,
-  `notify-jay` (mail, Telegram when urgent, a queue while offline, at most one
-  notice per problem per window). Use when a script, cron job or systemd unit
-  should report its failure, when adding `OnFailure=notify-jay@%n.service`,
+  The one way for any script, job, unit or genius to notify Yair, on every host: the
+  fleet's notifier, `notify-jay` (mail, Telegram when urgent, a queue while offline,
+  at most one notice per problem per window). Use when a script, cron job or systemd unit
+  should report its failure, when about to call sendmail, curl smtp://, the Telegram
+  API or notify-send to reach Yair, when adding `OnFailure=notify-jay@%n.service`,
   when asked to "mail me if this breaks" or "alert me when this job fails",
   when a notice is noisy, unclear, duplicated or missing, or when a host admin
   installs, updates or adopts notify-jay in place of the host's own copy
-  (references/adopt.md). Not for reminders, for telling Yair that a session's
-  work is done, or for a message in a T3 or Buzz thread.
+  (references/adopt.md). Not for an answer in a T3 or Buzz thread, where Yair
+  already reads.
 ---
 
 # notify-jay: tell Yair, once, in words that can be acted on
 
 One script, the same on every host. What differs per host (sender address,
 mail server, Telegram bot) is in `/etc/notify-jay/notify-jay.conf`.
+
+**Everything that notifies Yair goes through it:** every script, cron job, unit and
+genius (Yair, 2026-12-23). Do not send mail or Telegram yourself, raise a popup, or
+write another wrapper. The channels behind notify-jay will change, and then whatever
+goes around it stops being heard. If it cannot do what you need, say so to
+flea-admin, who keeps this skill, and it gets added here.
+
+- **What Engine already tells Yair** (a verdict to give, a task that needs a human)
+  needs no second notice.
+- **What watches the notifier's own path**, such as the mail server, needs one other
+  channel as well. Keep that to the one job, and write down why.
 
 **First see which one this host has:** `head -1 "$(command -v notify-jay)"`.
 

@@ -815,20 +815,32 @@ class Safety(Base):
             self.assertEqual(len(slept), waits)
 
     def test_a_slow_journal_leaves_time_for_the_excerpt(self):
-        clock, asked = [0], []
+        """Each question takes 0.8 s, and one that has less time left gets no answer."""
+        failure = json.dumps({"MESSAGE": "Failed", "UNIT_RESULT": "exit-code", "USER_INVOCATION_ID": "abc",
+                              "__REALTIME_TIMESTAMP": "5000000"})
+        why = json.dumps({"MESSAGE": "why", "_PID": "7", "_SYSTEMD_USER_UNIT": "x.service",
+                          "__REALTIME_TIMESTAMP": "5000001"})
+        for latest, known in (("abc", failure), ("running again", failure), ("", "")):
+            clock = [0]
 
-        def answers(cmd, _limit):
-            if "--sync" in cmd:
-                return "(journalctl failed, exit 1: Permission denied)\n"
-            clock[0] += 0.7
-            asked.append((clock[0], cmd))
-            return ""
-        module = self.notifier(answers)
-        with unittest.mock.patch.object(module.time, "sleep", lambda s: clock.append(clock.pop() + s)), \
-                unittest.mock.patch.object(module.time, "monotonic", lambda: clock[0]):
-            module.unit_notice("x", True)
-        excerpt, = [at for at, cmd in asked if "80" in cmd]
-        self.assertLess(excerpt, module.UNIT_TIME - 1)
+            def answers(cmd, limit, latest=latest, known=known, clock=clock):
+                if "--sync" in cmd:
+                    return "(journalctl failed, exit 1: Permission denied)\n"
+                clock[0] += min(limit, 0.8)
+                if limit < 0.8:
+                    return f"({cmd[0]} took too long)\n"
+                if "json" not in cmd:
+                    return latest if "InvocationID" in cmd else ""
+                return why if "_TRANSPORT=stdout" in cmd else "" if "--since" in cmd else known
+            module = self.notifier(answers)
+
+            def sleep(seconds, clock=clock):
+                clock[0] += seconds
+            with unittest.mock.patch.object(module.time, "sleep", sleep), \
+                    unittest.mock.patch.object(module.time, "monotonic", lambda clock=clock: clock[0]):
+                _, body, _ = module.unit_notice("x", True)
+            self.assertNotIn("took too long", body)
+            self.assertEqual("]: why" in body, bool(known))
 
     def test_root_says_which_settings_it_ignores(self):
         names = ("NOTIFY_JAY_CONF", "NOTIFY_JAY_STATE", "NOTIFY_JAY_JOURNAL", "NOTIFY_JAY_SENDER")

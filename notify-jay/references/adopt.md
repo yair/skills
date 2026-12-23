@@ -43,10 +43,12 @@ Then the host's repository, and the host, for what is in no repository:
     grep -rnE 'notify-jay|[a-z]+-sendmail|user-unit-tail|[a-z]+-telegram' . --exclude-dir=.git
     sudo grep -rlE 'notify-jay|NOTIFY_CMD' /etc /var/spool/cron /usr/local ~/.config/systemd ~/.local/bin 2>/dev/null
 
-And what mails without any notifier. Most of it is "to decide":
+And what sends mail, Telegram or a popup without any notifier. Most of it is "to move":
 
-    grep -rnE 'smtps?://|--mail-rcpt|smtplib|sendmail' . --exclude-dir=.git
-    sudo grep -rlE 'smtps?://|--mail-rcpt|smtplib' /etc/cron* /etc/systemd /var/spool/cron /usr/local 2>/dev/null
+    DIRECT='smtps?://|--mail-rcpt|smtplib|sendmail|\bmail -s|api\.telegram\.org|alert_main|[a-z]+-telegram|notify-send'
+    grep -rnE "$DIRECT" . --exclude-dir=.git
+    sudo grep -rlE "$DIRECT" /etc/cron* /etc/systemd /var/spool/cron /usr/local 2>/dev/null
+    grep -rlE "$DIRECT" ~/.config/systemd ~/.local/bin ~/bin 2>/dev/null
 
 Two callers come from shared repositories, so expect them on any host: the dotfiles'
 `chezmoi-autoupdate-notify`, and the Buzz host kit's `NOTIFY_CMD`, which pipes the
@@ -54,9 +56,16 @@ body in and also runs as an ordinary account from a system service.
 
 Sort each into **stays** (calls `notify-jay`, or uses `OnFailure=`), **goes** (the
 copy, its sender, its templates, and their lines in your deployer and tests),
-or **to decide** (what reaches Yair another way). An installer that also wires
-units, smartd or cron loses only the kit's files, not those duties. A deployer
-may install a template through a wildcard: check that too. Look hard at:
+or **to move** (what reaches Yair another way: by mail, Telegram or popup of its
+own). An installer that also wires units, smartd or cron loses only the kit's files,
+not those duties. A deployer may install a template through a wildcard: check that
+too.
+
+What is "to move" need not move on the same day, but list it in the host's
+documentation with the reason it is still there. The reasons that hold: it watches
+notify-jay's own path, or notify-jay lacks something (then say what, to flea-admin).
+
+Look hard at:
 
 - **Accounts other than root and yours**, such as the UPS daemon's. Each must be
   able to read the secrets, or its notices are only journalled. A service account
@@ -92,9 +101,11 @@ argv, Engine or chat.
 
 ## 3. Try it beside the old copy
 
-This replaces nothing. From your up-to-date `~/w/skills`:
+This replaces nothing. `SKILLS` is this host's clone of yair/skills, up to date. It is
+used again in step 4:
 
-    cd ~/w/skills/notify-jay
+    SKILLS=~/w/skills
+    cd "$SKILLS/notify-jay"
     /usr/bin/python3 -B tests/test_notify_jay.py --parallel    # all pass; not as root
     sudo install -m 0755 host/root/usr/local/bin/notify-jay /usr/local/bin/notify-jay-new
     notify-jay-new --check
@@ -149,10 +160,11 @@ checkout: it still has the old copy and would put it back over the kit's. Then:
 If it fails, the old copy is back in place. It turns on the flush timers, root's
 and every account's, and the daily update.
 
-Give the host's agents the skill too, or they will not know how to use it:
+Give the host's agents the skill too, or they will not know how to use it (not
+needed where something on the host already links all skills):
 
-    ln -s ~/w/skills/notify-jay ~/.claude/skills/notify-jay
-    ln -s ~/w/skills/notify-jay ~/.codex/skills/notify-jay
+    ln -s "$SKILLS/notify-jay" ~/.claude/skills/notify-jay
+    ln -s "$SKILLS/notify-jay" ~/.codex/skills/notify-jay
 
 **Leave the old sender and helpers where they are for now** (`*-sendmail`,
 `user-unit-tail`): the old copy cannot mail without them, and "Undoing it" brings
@@ -206,7 +218,9 @@ in your deployer.
 
 ## Updates
 
-`notify-jay-update.timer` looks at `main` of yair/skills daily. If the kit
+`notify-jay-update.timer` looks at `main` of yair/skills once a day, between 10:00
+and 16:00. For other hours, put a drop-in in
+`/etc/systemd/system/notify-jay-update.timer.d/`; the kit leaves it alone. If the kit
 changed, the new version's tests run in a sandbox without network; then it is
 installed and checked. If anything fails, the old version is put back and one
 notice says so. No test here proves that a real mail server takes its mail, so

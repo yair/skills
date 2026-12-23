@@ -748,7 +748,7 @@ def unit_notice(unit, user):
         # wait for the run that systemd has as the unit's latest.
         latest = named or ask(*systemctl, "show", "-p", "InvocationID", "--value", unit).strip()
         # By the clock: a big journal answers slowly, and the excerpt needs time too.
-        until = time.monotonic() + 4
+        until, arrived = end - 6, False
         while time.monotonic() < until:
             if named:
                 arrived = '"UNIT_RESULT"' in ask(*journalctl, "-o", "json", "-n", "20", f"{prefix}INVOCATION_ID={run}")
@@ -759,7 +759,7 @@ def unit_notice(unit, user):
                 break
             time.sleep(0.5)
         time.sleep(0.5)
-        if not named:
+        if not named and not arrived:
             run, result = last_failure()
     if run:
         what = "Journal of the failed run"
