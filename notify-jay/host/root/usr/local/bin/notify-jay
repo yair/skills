@@ -642,12 +642,63 @@ def output_of(cmd, limit):
     return done.stdout
 
 
-def unit_notice(unit, user):
-    """Subject, body and throttle key for a failed unit.
+def entries(text):
+    """The entries in journalctl's JSON; what is not JSON is journalctl's complaint."""
+    found = []
+    for line in text.splitlines():
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            found.append({"MESSAGE": line})
+    return found
 
-    The journal excerpt is that of the failed run only. Matching the whole
-    unit (journalctl -u) also finds every process that ever ran in its cgroup:
-    on golem that once mailed 80 lines of old, unrelated sudo commands."""
+
+def when(entry):
+    return int(entry.get("__REALTIME_TIMESTAMP", 0))        # microseconds
+
+
+def shown(entry):
+    """One journal entry as text, much as journalctl prints it."""
+    message = entry.get("MESSAGE") or ""
+    if isinstance(message, list):                           # not UTF-8: a list of bytes
+        message = bytes(b for b in message if isinstance(b, int)).decode(errors="replace")
+    message = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[^\n\t -\x7e\xa0-\U0010ffff]", "", message)
+    message = message[:2000].replace("\n", "\n    ")
+    if not when(entry):
+        return message
+    name, pid = entry.get("SYSLOG_IDENTIFIER") or entry.get("_COMM") or "?", entry.get("_PID", "")
+    return (f"{time.strftime('%b %d %H:%M:%S', time.localtime(when(entry) / 1e6))}"
+            f"{' ?' if entry.get('stray') else ''} {name}[{pid}]: {message}")
+
+
+def run_lines(ask_journal, run, unit, user, prefix):
+    """The last lines of one run of a unit, and whether some may be another unit's.
+
+    Matching the whole unit (journalctl -u) would also find every process that
+    ever ran in its cgroup: on golem that once mailed 80 lines of old, unrelated
+    sudo commands. But matching the run alone can miss its last words. What a
+    process prints just before it exits may reach journald when the process is
+    gone, and is then stored without the run; for a user unit, without the unit
+    too. Seen on systemd 252 with one line in six. So those are added, from the
+    time of the run and the two seconds after it."""
+    lines = entries(ask_journal("-n", "80", f"{prefix}INVOCATION_ID={run}", "+", f"_SYSTEMD_INVOCATION_ID={run}"))
+    times = [when(e) for e in lines if when(e)]
+    if times:
+        start, end = min(times), max(times) + 2_000_000
+        match = [f"_UID={os.getuid()}", "_TRANSPORT=stdout"] if user else [f"_SYSTEMD_UNIT={unit}"]
+        for e in entries(ask_journal("-n", "1000", "--since", f"@{start // 1_000_000}",
+                                     "--until", f"@{end // 1_000_000 + 1}", *match)):
+            nameless = "_SYSTEMD_UNIT" not in e and "_SYSTEMD_USER_UNIT" not in e
+            if (start <= when(e) <= end and not e.get("_SYSTEMD_INVOCATION_ID")
+                    and (nameless or not user or e.get("_SYSTEMD_USER_UNIT") == unit)):
+                lines.append({**e, "stray": nameless})
+        lines.sort(key=when)
+    lines = lines[-80:]
+    return "".join(shown(e) + "\n" for e in lines), any(e.get("stray") for e in lines)
+
+
+def unit_notice(unit, user):
+    """Subject, body and throttle key for a failed unit."""
     if "." not in unit:
         unit += ".service"
     journalctl = ["/usr/bin/journalctl"] + (["--user"] if user else [])
@@ -674,15 +725,15 @@ def unit_notice(unit, user):
             if entry.get("UNIT_RESULT") and entry.get(f"{prefix}INVOCATION_ID"):
                 run, result = entry[f"{prefix}INVOCATION_ID"], entry["UNIT_RESULT"]
                 break
+    strays = False
     if run:
         what = "Journal of the failed run"
-        match = [f"{prefix}INVOCATION_ID={run}", "+", f"_SYSTEMD_INVOCATION_ID={run}"]
+        lines, strays = run_lines(lambda *args: ask(*journalctl, "--all", "-o", "json", *args), run, unit, user, prefix)
     else:
         what = "No failed run found in the journal. The manager's last lines about it"
-        match = [f"{prefix}UNIT={unit}"]
-    lines = ask(*journalctl, "--no-pager", "-n", "80", *match)
+        lines = ask(*journalctl, "--no-pager", "-n", "80", f"{prefix}UNIT={unit}")
     who = account()[0]
-    if not run and lines.strip() in ("", "-- No entries --"):
+    if lines.strip() in ("", "-- No entries --"):
         what, lines = f"The journal has nothing about it that {who} can read", ""
     whose = f"user unit {unit} (of {who})" if user else f"unit {unit}"
     # Somebody trying this by hand must not get a convincing false alarm. It is
@@ -694,6 +745,9 @@ def unit_notice(unit, user):
             f"The systemd {whose} failed on {HOST}{f' ({result})' if result else ''}.\n")
     body += f"Look at it with: systemctl {'--user ' if user else ''}status {unit}\n\n{what}"
     body += f":\n\n{lines}" if lines else ".\n"
+    if strays:
+        body += ("\nLines with a ? were stored without the name of their unit. They were written during this run,"
+                 " probably by it.\n")
     stdout = ask(*systemctl, "show", "-p", "StandardOutput", "--value", unit).strip()
     if stdout and not stdout.startswith(("journal", "inherit", "kmsg", "(")):
         # Only say so. t3code's log, for one, can hold a pairing token.

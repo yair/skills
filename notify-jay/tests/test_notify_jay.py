@@ -14,6 +14,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import signal
 import socket
 import socketserver
@@ -682,28 +683,70 @@ class Safety(Base):
         self.assertIn("user unit failed:", mail)
         self.assertIn("systemctl --user status no-such-thing@x.service", mail.replace("=\r\n", ""))
 
-    def test_unit_notice_says_only_what_is_known(self):
+    def notifier(self, output_of):
+        """The script as a module, with OUTPUT_OF in place of systemd and the journal."""
         loader = importlib.machinery.SourceFileLoader("notifier", str(SCRIPT))
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader("notifier", loader))
         loader.exec_module(module)
+        module.output_of = output_of
+        return module
+
+    def test_unit_notice_says_only_what_is_known(self):
         entry = json.dumps({"UNIT_RESULT": "exit-code", "INVOCATION_ID": "abc"})
+        why = json.dumps({"MESSAGE": "why", "_PID": "7", "_COMM": "sh", "__REALTIME_TIMESTAMP": "5000000"})
         for found, lines, shown, subject, inside in (
-                (entry, "why\n", "Result=success", "unit failed: x.service", "Journal of the failed run:\n\nwhy"),
+                (entry, why, "Result=success", "unit failed: x.service", " sh[7]: why\n"),
+                (entry, "", "Result=exit-code", "unit failed: x.service", "has nothing about it that"),
                 ("", "a line\n", "Result=exit-code", "unit failed: x.service", "about it:\n\na line"),
                 ("", "a line\n", "Result=success", "unit reported as failed, but it looks fine: x.service", "the last one went well"),
                 ("", "-- No entries --\n", "Result=exit-code", "unit failed: x.service", "has nothing about it that")):
             def answers(cmd, _limit, found=found, lines=lines, shown=shown):
-                if "json" in cmd:
+                if "-r" in cmd:
                     return found
                 if "StandardOutput" in cmd:
                     return "append\n"
-                return f"LoadState=loaded\n{shown}\n" if "show" in cmd else lines
-            module.output_of = answers
-            title, body, _ = module.unit_notice("x", False)
+                return f"LoadState=loaded\n{shown}\n" if "show" in cmd else "" if "--since" in cmd else lines
+            title, body, _ = self.notifier(answers).unit_notice("x", False)
             self.assertEqual(title, subject)
             self.assertIn(inside, body)
             self.assertNotIn("No entries", body)
             self.assertIn("(StandardOutput=append)", body)
+
+    def test_last_words_stored_without_their_run(self):
+        """What a script prints just before it exits can lose its invocation, and in a user unit its unit."""
+        def line(second, message, **fields):
+            return {"MESSAGE": message, "SYSLOG_IDENTIFIER": "job", "_PID": "7",
+                    "__REALTIME_TIMESTAMP": str(1_000_000 * second), **fields}
+
+        of_run = [line(100, "Started x", INVOCATION_ID="abc", _SYSTEMD_UNIT="init.scope"),
+                  line(101, "working", _SYSTEMD_INVOCATION_ID="abc", _SYSTEMD_UNIT="x.service"),
+                  line(103, "Failed x", INVOCATION_ID="abc", _SYSTEMD_UNIT="init.scope")]
+        system = [line(99, "too early", _SYSTEMD_UNIT="x.service"),
+                  line(101, "working", _SYSTEMD_INVOCATION_ID="abc", _SYSTEMD_UNIT="x.service"),
+                  line(102, "sudo of another run", _SYSTEMD_INVOCATION_ID="old", _SYSTEMD_UNIT="x.service"),
+                  line(104, [27, 91, 51, 49, 109, 100, 105, 255, 115, 107, 7], _SYSTEMD_UNIT="x.service"),
+                  line(106, "too late", _SYSTEMD_UNIT="x.service")]
+        users = [line(102, "a neighbour", _SYSTEMD_USER_UNIT="y.service"),
+                 line(102, "a system unit run as me", _SYSTEMD_UNIT="z.service"),
+                 line(102, "mine", _SYSTEMD_USER_UNIT="x.service", _SYSTEMD_UNIT="user@1.service"),
+                 line(104, "two\nlines")]
+        for user, late, wanted in (
+                (False, system, ["Started x", "working", "Failed x", "di\ufffdsk"]),
+                (True, users, ["Started x", "working", "mine", "Failed x", "two\n    lines"])):
+            asked = []
+
+            def answers(cmd, _limit, late=late, asked=asked):
+                if "json" not in cmd:
+                    return ""
+                asked.append(cmd)
+                return "".join(json.dumps(e) + "\n" for e in (late if "--since" in cmd else of_run))
+            with unittest.mock.patch.dict(os.environ, MONITOR_UNIT="x.service", MONITOR_INVOCATION_ID="abc"):
+                _, body, _ = self.notifier(answers).unit_notice("x", user)
+            excerpt = body.split("failed run:\n\n")[1].split("\n\nLines with")[0].rstrip("\n")
+            self.assertEqual([part.split("]: ", 1)[1] for part in re.split(r"\n(?! )", excerpt)], wanted)
+            self.assertEqual("Lines with a ? " in body, user)
+            self.assertEqual(body.count(" ? job[7]: "), int(user))
+            self.assertIn(f"_UID={os.getuid()}" if user else "_SYSTEMD_UNIT=x.service", asked[1])
 
     def test_check_connect(self):
         env = self.tls()

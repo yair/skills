@@ -13,7 +13,8 @@ and unit names are those of the older copies.
 - One Python script in place of the bash script, the `*-sendmail` it called and
   the journal filter for user units.
 - A notice about a unit has the failed run's journal only, not the last 80 lines
-  of the unit.
+  of the unit. In a user unit's notice a line marked `?` is probably, not certainly,
+  the unit's: the journal can lose the name of a process that has just exited.
 - A notice that cannot be sent is queued and sent later. So a unit that fails at
   boot, before there is DNS, can use `OnFailure=` like any other.
 - A failed send does not use up the throttle window. `--help` prints help.
@@ -41,6 +42,11 @@ Then the host's repository, and the host, for what is in no repository:
 
     grep -rnE 'notify-jay|[a-z]+-sendmail|user-unit-tail|[a-z]+-telegram' . --exclude-dir=.git
     sudo grep -rlE 'notify-jay|NOTIFY_CMD' /etc /var/spool/cron /usr/local ~/.config/systemd ~/.local/bin 2>/dev/null
+
+And what mails without any notifier. Most of it is "to decide":
+
+    grep -rnE 'smtps?://|--mail-rcpt|smtplib|sendmail' . --exclude-dir=.git
+    sudo grep -rlE 'smtps?://|--mail-rcpt|smtplib' /etc/cron* /etc/systemd /var/spool/cron /usr/local 2>/dev/null
 
 Two callers come from shared repositories, so expect them on any host: the dotfiles'
 `chezmoi-autoupdate-notify`, and the Buzz host kit's `NOTIFY_CMD`, which pipes the
@@ -110,7 +116,8 @@ Then, with your own account:
 - Your callers' own tests against `notify-jay-new`, run directly, not through `bash`.
 - The forms in which callers call it, with `NOTIFY_JAY_SENDER` set to a program that
   only records. **Never with `sudo`: root ignores those settings, and sends a real
-  mail.** It says so when that happens.
+  mail.** It says so when that happens. For a caller that must run as root, replace the
+  notifier through the caller's own variable, if it has one.
 - One caller with a time limit of its own, under that limit, against a server that does
   not answer: `NOTIFY_JAY_CONF` naming a copy of the settings with
   `SMTP_HOST=10.255.255.1` and a password file with nothing real in it.
@@ -164,6 +171,25 @@ whether both mails came. Then clean up:
     sudo systemctl reset-failed $U; systemctl --user reset-failed $U
     sudo rm /var/lib/notify-jay/unit-$U.service
     rm "${XDG_STATE_HOME:-$HOME/.local/state}/notify-jay/user-$(id -un)-unit-$U.service"
+
+The most useful line of a notice is often the last one a script prints before it
+exits, and the journal sometimes stores that one badly. See that it is never missing,
+with the notifier's own function and without sending anything (it prints 12):
+
+    cat >last-words.py <<'EOF'
+    import importlib.machinery, importlib.util, subprocess
+    loader = importlib.machinery.SourceFileLoader("nj", "/usr/local/bin/notify-jay")
+    nj = importlib.util.module_from_spec(importlib.util.spec_from_loader("nj", loader))
+    loader.exec_module(nj)
+    good = 0
+    for i in range(12):
+        unit = f"last-words-{i}.service"
+        subprocess.run(["systemd-run", "--quiet", "--wait", f"--unit={unit}", "sh", "-c", "echo diag; exit 3"])
+        good += "]: diag\n" in nj.unit_notice(unit, False)[1]
+        subprocess.run(["systemctl", "reset-failed", unit])
+    print(good)
+    EOF
+    sudo python3 -B last-words.py; rm last-words.py
 
 Also check `systemctl show -p OnFailure UNIT` for each unit that had opted in, and
 one caller from each odd group of step 1. Write in the host's documentation what
