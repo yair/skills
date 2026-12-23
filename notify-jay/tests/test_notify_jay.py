@@ -703,7 +703,9 @@ class Safety(Base):
                 ("", "a line\n", "Result=success", "unit reported as failed, but it looks fine: x.service", "the last one went well"),
                 ("", "-- No entries --\n", "Result=exit-code", "unit failed: x.service", "has nothing about it that"),
                 ("", "", "Result=success\nLoadState=not-found", "unit reported as failed, but nothing shows it: x.service",
-                 "does not have this unit loaded")):
+                 "does not have this unit loaded"),
+                ("", "", "Result=", "unit reported as failed, but nothing shows it: x.service", "does not say how"),
+                ("", "", "Id=x.service", "unit reported as failed, but nothing shows it: x.service", "does not say how")):
             def answers(cmd, _limit, found=found, lines=lines, shown=shown):
                 if "-r" in cmd:
                     return found
@@ -790,13 +792,18 @@ class Safety(Base):
         def answers(cmd, _limit):
             if "--sync" in cmd:
                 return "(journalctl failed, exit 1: Permission denied)\n"
+            if "InvocationID" in cmd:
+                return latest + "\n"
             if "json" not in cmd or "--since" in cmd:
                 return ""
             if "-r" not in cmd:
                 return failure(cmd[-1].split("=")[1])
             return failure("new") if len(slept) >= arrives else before
         module = self.notifier(answers)
-        for before, arrives, waits in (("", 2, 3), (failure("old"), 1, 1)):     # nothing at first, or an older failure
+        for before, arrives, latest, waits in (
+                ("", 2, "new", 3),                      # nothing at first
+                (failure("old"), 4, "new", 5),          # an older failure at first, for two seconds
+                (failure("old"), 4, "running", 9)):     # and by now it has started again
             slept.clear()
             with unittest.mock.patch.object(module.time, "sleep", slept.append):
                 title, body, _ = module.unit_notice("x", True)

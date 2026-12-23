@@ -744,14 +744,20 @@ def unit_notice(unit, user):
     strays = False
     if not synced:
         # Wait for systemd's own word on the failed run, then a moment for the unit's.
+        # If nobody named the run, the journal's last failure may be an older one:
+        # wait for the run that systemd has as the unit's latest.
+        latest = named or ask(*systemctl, "show", "-p", "InvocationID", "--value", unit).strip()
         for _ in range(8):
-            if run and '"UNIT_RESULT"' in ask(*journalctl, "-o", "json", "-n", "20", f"{prefix}INVOCATION_ID={run}"):
+            if named:
+                arrived = '"UNIT_RESULT"' in ask(*journalctl, "-o", "json", "-n", "20", f"{prefix}INVOCATION_ID={run}")
+            else:
+                run, result = last_failure()
+                arrived = run and run == latest
+            if arrived:
                 break
             time.sleep(0.5)
-            if not run:
-                run, result = last_failure()
-        time.sleep(0.5 if named else 1)
-        if not named:                   # what was found first may be an older failure
+        time.sleep(0.5)
+        if not named:
             run, result = last_failure()
     if run:
         what = "Journal of the failed run"
@@ -770,11 +776,13 @@ def unit_notice(unit, user):
         state = dict(line.partition("=")[::2] for line in
                      ask(*systemctl, "show", "-p", "LoadState", "-p", "Result", unit).splitlines())
         asked = f"notify-jay was asked to report that the systemd {whose} failed on {HOST}. But the journal shows no failed run"
-        if state.get("LoadState") != "loaded":
-            knows = "does not have this unit loaded" if "LoadState" in state else "could not be asked"
-            says, first = "reported as failed, but nothing shows it:", f"{asked}, and systemd {knows}.\n"
-        elif state.get("Result") == "success":
+        if state.get("LoadState") == "loaded" and state.get("Result") == "success":
             says, first = "reported as failed, but it looks fine:", f"{asked}, and systemd says that the last one went well.\n"
+        elif state.get("LoadState") != "loaded" or not state.get("Result"):
+            knows = ("could not be asked" if "LoadState" not in state else
+                     "does not have this unit loaded" if state["LoadState"] != "loaded" else
+                     "does not say how the last one went")
+            says, first = "reported as failed, but nothing shows it:", f"{asked}, and systemd {knows}.\n"
     body = first
     body += f"Look at it with: systemctl {'--user ' if user else ''}status {unit}\n\n{what}"
     body += f":\n\n{lines}" if lines else ".\n"
