@@ -654,7 +654,13 @@ def entries(text):
 
 
 def when(entry):
-    return int(entry.get("__REALTIME_TIMESTAMP", 0))        # microseconds
+    """When the journal received it, in microseconds."""
+    return int(entry.get("__REALTIME_TIMESTAMP", 0))
+
+
+def written(entry):
+    """When it was written, which only some senders say. A busy journal is later."""
+    return int(entry.get("_SOURCE_REALTIME_TIMESTAMP") or when(entry))
 
 
 def shown(entry):
@@ -667,7 +673,7 @@ def shown(entry):
     if not when(entry):
         return message
     name, pid = entry.get("SYSLOG_IDENTIFIER") or entry.get("_COMM") or "?", entry.get("_PID", "")
-    return (f"{time.strftime('%b %d %H:%M:%S', time.localtime(when(entry) / 1e6))}"
+    return (f"{time.strftime('%b %d %H:%M:%S', time.localtime(written(entry) / 1e6))}"
             f"{' ?' if entry.get('stray') else ''} {name}[{pid}]: {message}")
 
 
@@ -680,11 +686,12 @@ def run_lines(ask_journal, run, unit, user, prefix):
     process prints just before it exits may reach journald when the process is
     gone, and is then stored without the run; for a user unit, without the unit
     too. Seen on systemd 252 with one line in six. So those are added, from the
-    time of the run and the two seconds after it."""
+    time of the run and the two seconds after it. It may even be stored before
+    systemd's "Started", hence the time at which that was written."""
     lines = entries(ask_journal("-n", "80", f"{prefix}INVOCATION_ID={run}", "+", f"_SYSTEMD_INVOCATION_ID={run}"))
-    times = [when(e) for e in lines if when(e)]
-    if times:
-        start, end = min(times), max(times) + 2_000_000
+    dated = [e for e in lines if when(e)]
+    if dated:
+        start, end = min(map(written, dated)) - 100_000, max(map(when, dated)) + 2_000_000
         match = [f"_UID={os.getuid()}", "_TRANSPORT=stdout"] if user else [f"_SYSTEMD_UNIT={unit}"]
         for e in entries(ask_journal("-n", "1000", "--since", f"@{start // 1_000_000}",
                                      "--until", f"@{end // 1_000_000 + 1}", *match)):

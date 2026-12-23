@@ -718,10 +718,11 @@ class Safety(Base):
             return {"MESSAGE": message, "SYSLOG_IDENTIFIER": "job", "_PID": "7",
                     "__REALTIME_TIMESTAMP": str(1_000_000 * second), **fields}
 
-        of_run = [line(100, "Started x", INVOCATION_ID="abc", _SYSTEMD_UNIT="init.scope"),
+        of_run = [line(100, "Started x", INVOCATION_ID="abc", _SYSTEMD_UNIT="init.scope",
+                       _SOURCE_REALTIME_TIMESTAMP="98000000"),
                   line(101, "working", _SYSTEMD_INVOCATION_ID="abc", _SYSTEMD_UNIT="x.service"),
                   line(103, "Failed x", INVOCATION_ID="abc", _SYSTEMD_UNIT="init.scope")]
-        system = [line(99, "too early", _SYSTEMD_UNIT="x.service"),
+        system = [line(97, "too early", _SYSTEMD_UNIT="x.service"),
                   line(101, "working", _SYSTEMD_INVOCATION_ID="abc", _SYSTEMD_UNIT="x.service"),
                   line(102, "sudo of another run", _SYSTEMD_INVOCATION_ID="old", _SYSTEMD_UNIT="x.service"),
                   line(104, [27, 91, 51, 49, 109, 100, 105, 255, 115, 107, 7], _SYSTEMD_UNIT="x.service"),
@@ -729,10 +730,11 @@ class Safety(Base):
         users = [line(102, "a neighbour", _SYSTEMD_USER_UNIT="y.service"),
                  line(102, "a system unit run as me", _SYSTEMD_UNIT="z.service"),
                  line(102, "mine", _SYSTEMD_USER_UNIT="x.service", _SYSTEMD_UNIT="user@1.service"),
+                 line(99, "stored before Started"),
                  line(104, "two\nlines")]
         for user, late, wanted in (
                 (False, system, ["Started x", "working", "Failed x", "di\ufffdsk"]),
-                (True, users, ["Started x", "working", "mine", "Failed x", "two\n    lines"])):
+                (True, users, ["stored before Started", "Started x", "working", "mine", "Failed x", "two\n    lines"])):
             asked = []
 
             def answers(cmd, _limit, late=late, asked=asked):
@@ -745,7 +747,7 @@ class Safety(Base):
             excerpt = body.split("failed run:\n\n")[1].split("\n\nLines with")[0].rstrip("\n")
             self.assertEqual([part.split("]: ", 1)[1] for part in re.split(r"\n(?! )", excerpt)], wanted)
             self.assertEqual("Lines with a ? " in body, user)
-            self.assertEqual(body.count(" ? job[7]: "), int(user))
+            self.assertEqual(body.count(" ? job[7]: "), 2 * user)
             self.assertIn(f"_UID={os.getuid()}" if user else "_SYSTEMD_UNIT=x.service", asked[1])
 
     def test_waits_for_a_journal_it_may_not_sync(self):
