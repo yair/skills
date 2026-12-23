@@ -687,14 +687,22 @@ def run_lines(ask_journal, run, unit, user, prefix):
     gone, and is then stored without the run; for a user unit, without the unit
     too. Seen on systemd 252 with one line in six. So those are added, from the
     time of the run and the two seconds after it. It may even be stored before
-    systemd's "Started", hence the time at which that was written."""
+    systemd's "Started", hence the time at which that was written. The unit's run
+    before this one and the one after it (Restart=) are the limits."""
     lines = entries(ask_journal("-n", "80", f"{prefix}INVOCATION_ID={run}", "+", f"_SYSTEMD_INVOCATION_ID={run}"))
     dated = [e for e in lines if when(e)]
     if dated:
-        start, end = min(map(written, dated)) - 100_000, max(map(when, dated)) + 2_000_000
+        first = min(map(written, dated))
+        start, end = first - 100_000, max(map(when, dated)) + 2_000_000
+        span = ["-n", "1000", "--since", f"@{start // 1_000_000}", "--until", f"@{end // 1_000_000 + 1}"]
+        for e in entries(ask_journal(*span, f"{prefix}UNIT={unit}")):
+            if when(e) and e.get(f"{prefix}INVOCATION_ID", run) != run:
+                if written(e) < first:
+                    start = max(start, when(e))
+                else:
+                    end = min(end, written(e))
         match = [f"_UID={os.getuid()}", "_TRANSPORT=stdout"] if user else [f"_SYSTEMD_UNIT={unit}"]
-        for e in entries(ask_journal("-n", "1000", "--since", f"@{start // 1_000_000}",
-                                     "--until", f"@{end // 1_000_000 + 1}", *match)):
+        for e in entries(ask_journal(*span, *match)):
             nameless = "_SYSTEMD_UNIT" not in e and "_SYSTEMD_USER_UNIT" not in e
             if (start <= when(e) <= end and not e.get("_SYSTEMD_INVOCATION_ID")
                     and (nameless or not user or e.get("_SYSTEMD_USER_UNIT") == unit)):
@@ -723,24 +731,28 @@ def unit_notice(unit, user):
     if os.environ.get("MONITOR_UNIT") == unit:
         run = os.environ.get("MONITOR_INVOCATION_ID", "")
         result = os.environ.get("MONITOR_SERVICE_RESULT", "")
-    if not run:
-        for line in ask(*journalctl, f"{prefix}UNIT={unit}", "-r", "-n", "1000",
-                        "-o", "json").splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
+
+    def last_failure():
+        for entry in entries(ask(*journalctl, f"{prefix}UNIT={unit}", "-r", "-n", "1000", "-o", "json")):
             if entry.get("UNIT_RESULT") and entry.get(f"{prefix}INVOCATION_ID"):
-                run, result = entry[f"{prefix}INVOCATION_ID"], entry["UNIT_RESULT"]
-                break
+                return entry[f"{prefix}INVOCATION_ID"], entry["UNIT_RESULT"]
+        return "", ""
+
+    named = bool(run)
+    if not named:
+        run, result = last_failure()
     strays = False
     if not synced:
         # Wait for systemd's own word on the failed run, then a moment for the unit's.
         for _ in range(8):
-            if not run or '"UNIT_RESULT"' in ask(*journalctl, "-o", "json", "-n", "20", f"{prefix}INVOCATION_ID={run}"):
+            if run and '"UNIT_RESULT"' in ask(*journalctl, "-o", "json", "-n", "20", f"{prefix}INVOCATION_ID={run}"):
                 break
             time.sleep(0.5)
-        time.sleep(0.5)
+            if not run:
+                run, result = last_failure()
+        time.sleep(0.5 if named else 1)
+        if not named:                   # what was found first may be an older failure
+            run, result = last_failure()
     if run:
         what = "Journal of the failed run"
         lines, strays = run_lines(lambda *args: ask(*journalctl, "--all", "-o", "json", *args), run, unit, user, prefix)
@@ -753,11 +765,17 @@ def unit_notice(unit, user):
     whose = f"user unit {unit} (of {who})" if user else f"unit {unit}"
     # Somebody trying this by hand must not get a convincing false alarm. It is
     # still sent: with Restart= a unit that did fail can be running again.
-    fine = not run and set(ask(*systemctl, "show", "-p", "LoadState", "-p", "Result", unit).split()) == {
-        "LoadState=loaded", "Result=success"}
-    body = (f"notify-jay was asked to report that the systemd {whose} failed on {HOST}. But the journal shows"
-            " no failed run, and systemd says that the last one went well.\n" if fine else
-            f"The systemd {whose} failed on {HOST}{f' ({result})' if result else ''}.\n")
+    says, first = "failed:", f"The systemd {whose} failed on {HOST}{f' ({result})' if result else ''}.\n"
+    if not run:
+        state = dict(line.partition("=")[::2] for line in
+                     ask(*systemctl, "show", "-p", "LoadState", "-p", "Result", unit).splitlines())
+        asked = f"notify-jay was asked to report that the systemd {whose} failed on {HOST}. But the journal shows no failed run"
+        if state.get("LoadState") != "loaded":
+            knows = "does not have this unit loaded" if "LoadState" in state else "could not be asked"
+            says, first = "reported as failed, but nothing shows it:", f"{asked}, and systemd {knows}.\n"
+        elif state.get("Result") == "success":
+            says, first = "reported as failed, but it looks fine:", f"{asked}, and systemd says that the last one went well.\n"
+    body = first
     body += f"Look at it with: systemctl {'--user ' if user else ''}status {unit}\n\n{what}"
     body += f":\n\n{lines}" if lines else ".\n"
     if strays:
@@ -767,7 +785,6 @@ def unit_notice(unit, user):
     if stdout and not stdout.startswith(("journal", "inherit", "kmsg", "(")):
         # Only say so. t3code's log, for one, can hold a pairing token.
         body += f"\nNote: its own output does not go to the journal (StandardOutput={stdout}), so it is not here.\n"
-    says = "reported as failed, but it looks fine:" if fine else "failed:"
     if user:
         return f"user unit {says} {who}/{unit}", body, f"user-{who}-unit-{unit}"
     return f"unit {says} {unit}", body, f"unit-{unit}"

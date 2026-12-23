@@ -12,6 +12,7 @@ import contextlib
 import http.server
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -680,7 +681,8 @@ class Safety(Base):
         for _ in range(2):
             self.assertEqual(self.run_it("--unit", "no-such-thing@x.service", "--user-unit"), 0)
         mail, = self.smtp.got
-        self.assertIn("user unit failed:", mail)
+        self.assertIn("but nothing shows it:", mail)
+        self.assertNotIn("user unit failed:", mail)
         self.assertIn("systemctl --user status no-such-thing@x.service", mail.replace("=\r\n", ""))
 
     def notifier(self, output_of):
@@ -699,7 +701,9 @@ class Safety(Base):
                 (entry, "", "Result=exit-code", "unit failed: x.service", "has nothing about it that"),
                 ("", "a line\n", "Result=exit-code", "unit failed: x.service", "about it:\n\na line"),
                 ("", "a line\n", "Result=success", "unit reported as failed, but it looks fine: x.service", "the last one went well"),
-                ("", "-- No entries --\n", "Result=exit-code", "unit failed: x.service", "has nothing about it that")):
+                ("", "-- No entries --\n", "Result=exit-code", "unit failed: x.service", "has nothing about it that"),
+                ("", "", "Result=success\nLoadState=not-found", "unit reported as failed, but nothing shows it: x.service",
+                 "does not have this unit loaded")):
             def answers(cmd, _limit, found=found, lines=lines, shown=shown):
                 if "-r" in cmd:
                     return found
@@ -716,7 +720,7 @@ class Safety(Base):
         """What a script prints just before it exits can lose its invocation, and in a user unit its unit."""
         def line(second, message, **fields):
             return {"MESSAGE": message, "SYSLOG_IDENTIFIER": "job", "_PID": "7",
-                    "__REALTIME_TIMESTAMP": str(1_000_000 * second), **fields}
+                    "__REALTIME_TIMESTAMP": str(int(1_000_000 * second)), **fields}
 
         of_run = [line(100, "Started x", INVOCATION_ID="abc", _SYSTEMD_UNIT="init.scope",
                        _SOURCE_REALTIME_TIMESTAMP="98000000"),
@@ -732,6 +736,12 @@ class Safety(Base):
                  line(102, "mine", _SYSTEMD_USER_UNIT="x.service", _SYSTEMD_UNIT="user@1.service"),
                  line(99, "stored before Started"),
                  line(104, "two\nlines")]
+        # Restart=: the runs before and after, whose lines lost their run as well
+        others = [line(98.2, "Failed x", INVOCATION_ID="old", _SOURCE_REALTIME_TIMESTAMP="97950000"),
+                  line(104.6, "Started x", INVOCATION_ID="new", _SOURCE_REALTIME_TIMESTAMP="104400000")]
+        others += [{**e, "USER_INVOCATION_ID": e["INVOCATION_ID"]} for e in others]
+        system += [line(98.1, "the run before"), line(104.5, "the run after")]
+        users += [line(98.1, "the run before"), line(104.5, "the run after")]
         for user, late, wanted in (
                 (False, system, ["Started x", "working", "Failed x", "di\ufffdsk"]),
                 (True, users, ["stored before Started", "Started x", "working", "mine", "Failed x", "two\n    lines"])):
@@ -740,6 +750,8 @@ class Safety(Base):
             def answers(cmd, _limit, late=late, asked=asked):
                 if "json" not in cmd:
                     return ""
+                if "UNIT=x.service" in cmd or "USER_UNIT=x.service" in cmd:
+                    return "".join(json.dumps(e) + "\n" for e in others) if "--since" in cmd else ""
                 asked.append(cmd)
                 return "".join(json.dumps(e) + "\n" for e in (late if "--since" in cmd else of_run))
             with unittest.mock.patch.dict(os.environ, MONITOR_UNIT="x.service", MONITOR_INVOCATION_ID="abc"):
@@ -767,6 +779,47 @@ class Safety(Base):
                 _, body, _ = module.unit_notice("x", True)
             self.assertEqual(len(slept), waits)
             self.assertEqual("]: Failed" in body, arrives < 99)
+
+    def test_waits_for_a_run_that_nobody_named(self):
+        slept = []
+
+        def failure(name):
+            return json.dumps({"MESSAGE": f"Failed {name}", "UNIT_RESULT": name, "USER_INVOCATION_ID": name,
+                               "__REALTIME_TIMESTAMP": "5000000"})
+
+        def answers(cmd, _limit):
+            if "--sync" in cmd:
+                return "(journalctl failed, exit 1: Permission denied)\n"
+            if "json" not in cmd or "--since" in cmd:
+                return ""
+            if "-r" not in cmd:
+                return failure(cmd[-1].split("=")[1])
+            return failure("new") if len(slept) >= arrives else before
+        module = self.notifier(answers)
+        for before, arrives, waits in (("", 2, 3), (failure("old"), 1, 1)):     # nothing at first, or an older failure
+            slept.clear()
+            with unittest.mock.patch.object(module.time, "sleep", slept.append):
+                title, body, _ = module.unit_notice("x", True)
+            self.assertIn("user unit failed: ", title)
+            self.assertIn("(new)", body)
+            self.assertIn("]: Failed new", body)
+            self.assertEqual(len(slept), waits)
+
+    def test_root_says_which_settings_it_ignores(self):
+        names = ("NOTIFY_JAY_CONF", "NOTIFY_JAY_STATE", "NOTIFY_JAY_JOURNAL", "NOTIFY_JAY_SENDER")
+        with unittest.mock.patch.dict(os.environ, {name: "/nonexistent/x" for name in names}), \
+                unittest.mock.patch.object(os, "geteuid", lambda: 0):
+            module = self.notifier(None)
+        said = []
+        module.journal = lambda text, *_: said.append(text)
+        with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(module.main(["--help"]), 0)
+        for name in names:
+            self.assertIn(name, err.getvalue())
+            self.assertIn(name, said[0])
+        self.assertEqual((module.CONF, module.JOURNAL, module.SENDER),
+                         ("/etc/notify-jay/notify-jay.conf", "/run/systemd/journal/socket", None))
+        self.assertNotIn("/nonexistent", json.dumps(module.ENV))
 
     def test_check_connect(self):
         env = self.tls()
