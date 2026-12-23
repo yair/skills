@@ -1,0 +1,24 @@
+# Everything about this host that notify-jay needs. KEY=VALUE, no shell syntax.
+# Install as /etc/notify-jay/notify-jay.conf (0644 root:root), from the host's
+# own repository. Secrets are never here, only the names of their files.
+# A secret file that does not exist yet means "not set up yet".
+
+# --- Mail ---
+MAIL_FROM=host@example.org
+MAIL_TO=owner@example.org
+
+# a) Through a mail server that wants a login (STARTTLS, port 587). The password
+#    is only sent to a server whose certificate is valid for SMTP_TLS_NAME.
+SMTP_HOST=mail
+SMTP_TLS_NAME=mail.example.org
+SMTP_PASSWORD_FILE=/etc/notify-jay/mail.pass
+# SMTP_USER=            the login, if it is not MAIL_FROM
+
+# b) Through this host's own mail server, with no login: leave out the three
+#    lines above. The default is then 127.0.0.1, port 25.
+
+# --- Telegram: for --urgent, and in place of mail that fails. Optional. ---
+# TELEGRAM_TOKEN_FILE=/etc/notify-jay/telegram-token
+# TELEGRAM_CHAT_ID_FILE=/etc/notify-jay/telegram-chat-id
+# TELEGRAM_STANDS_IN=no     only for --urgent: for a host whose callers send
+#                           Telegram themselves, or are meant to be mail only

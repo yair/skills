@@ -1,0 +1,9 @@
+# Tells Yair that a USER unit failed. Opt a unit in, in its [Unit] section or a
+# drop-in:  OnFailure=notify-jay@%n.service
+# Installed in /etc/systemd/user, so it serves every account's manager.
+[Unit]
+Description=Notify Yair that %u's unit %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/notify-jay --unit %i --user-unit

@@ -1,0 +1,592 @@
+#!/usr/bin/python3 -I
+"""notify-jay-kit: installs notify-jay on a host and keeps it current. As root:
+
+  notify-jay-kit install [--updates-off]   the newest version, the first time
+  notify-jay-kit update [--retry]          the newest version (a daily timer)
+  notify-jay-kit check                     is everything as it should be?
+  notify-jay-kit rollback                  back to the version before this one
+  notify-jay-kit updates on|off            whether the timer may update
+  notify-jay-kit remove                    put back what was there before
+  notify-jay-kit self-update               this command itself, only by hand
+
+The version comes from main of github.com/yair/skills, fetched into a
+repository only root can write to; never from anyone's checkout. install and
+update do the same: run the new version's tests in a sandbox without network,
+copy its files into place, and check the result. If anything fails, what was
+there before is put back, and one notice says so. A version that failed is not
+tried again until the kit changes (or --retry). If the machine dies half way,
+the next run first restores the version that was known to work.
+
+That is why this command never updates itself: whatever a new version does, the
+thing that can undo it stays. It only ever touches the files listed in FILES.
+
+What the first install replaces is kept, and "remove" puts it back. Settings,
+secrets and queues in /etc/notify-jay and the state directories are not touched.
+"""
+import contextlib
+import fcntl
+import hashlib
+import io
+import json
+import os
+import pwd
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+# For the tests, and ignored for root: every path is under this directory, and
+# systemctl calls are only written down.
+ROOT = Path(os.environ.get("NOTIFY_JAY_KIT_ROOT", "/") if os.geteuid() else "/")
+REAL = ROOT == Path("/")
+URL = "https://github.com/yair/skills.git" if REAL else os.environ.get("NOTIFY_JAY_KIT_URL", "")
+KIT = "notify-jay"                  # this skill's directory in the repository
+DIR = ROOT / "var/lib/notify-jay-kit"
+REPO = DIR / "repo.git"
+RELEASES = DIR / "releases"         # <id>/ holds a copy of the skill's directory
+BEFORE = DIR / "before"             # what the first install replaced
+STATE = DIR / "state.json"
+LAYOUT = "host/root"                # in a release: the files, laid out as on the host
+LIST = "files.json"                 # in a release: the sha256 of each of them
+TEST = "tests/test_notify_jay.py"
+NOTIFIER = "usr/local/bin/notify-jay"
+FILES = {NOTIFIER: 0o755,
+         **{f"etc/systemd/{manager}/{unit}": 0o644 for manager in ("system", "user") for unit in (
+             "notify-jay@.service", "notify-jay-flush.service", "notify-jay-flush.timer")},
+         "etc/systemd/system/notify-jay-update.service": 0o644,
+         "etc/systemd/system/notify-jay-update.timer": 0o644}
+SELF = "usr/local/sbin/notify-jay-kit"
+FLUSH, UPDATE = "notify-jay-flush", "notify-jay-update"
+UNREACHABLE_DAYS = 14               # without contact for this long is worth a notice
+
+
+class Failed(Exception):
+    pass
+
+
+class NotRestored(Failed):
+    """The new version failed, and so did putting the old one back."""
+
+
+# --- small things ----------------------------------------------------------
+
+def run(*cmd, **kw):
+    try:
+        done = subprocess.run([str(c) for c in cmd], capture_output=True, stdin=subprocess.DEVNULL,
+                              **{"env": {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, "timeout": 300, **kw})
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Failed(f"{cmd[0]}: {exc}") from None
+    if done.returncode:
+        text = (done.stderr.strip() or done.stdout.strip()).decode("utf-8", "replace")
+        raise Failed(f"{' '.join(map(str, cmd))[:200]} failed (exit {done.returncode}):\n{text[-1500:]}")
+    return done.stdout
+
+
+def systemctl(*args):
+    if REAL:
+        return run("/usr/bin/systemctl", *args).decode().strip()
+    with open(ROOT / "systemctl.log", "a", encoding="utf-8") as fh:
+        fh.write(" ".join(args) + "\n")
+    return ""
+
+
+def git(*args):
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_TERMINAL_PROMPT": "0",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+    return run("/usr/bin/git", "-c", "core.hooksPath=/dev/null", f"--git-dir={REPO}", *args, env=env)
+
+
+def write(path, data, mode):
+    """All of it or nothing, also when the power fails."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, new = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with open(handle, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fchmod(fh.fileno(), mode)
+            os.fsync(fh.fileno())
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def load():
+    try:
+        return json.loads(STATE.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def save(**changes):
+    write(STATE, (json.dumps({**load(), **changes}, indent=1) + "\n").encode(), 0o644)
+
+
+def kept(folder):
+    """{path on the host: contents} of the files that folder has a copy of."""
+    return {name: (folder / name).read_bytes() for name in FILES if (folder / name).is_file()}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def listed(version):
+    """{path on the host: sha256} of the files this version has."""
+    try:
+        return {name: value for name, value in json.loads((RELEASES / version / LIST).read_text()).items()
+                if name in FILES}
+    except (OSError, ValueError, AttributeError):
+        raise damaged(version) from None
+
+
+def release(version):
+    """{path on the host: contents}, and only if all of it is there and right:
+    what is missing here would be deleted from the host."""
+    files = kept(RELEASES / version / LAYOUT)
+    if any(name not in files or digest(files[name]) != value for name, value in listed(version).items()):
+        raise damaged(version)
+    return {name: files[name] for name in listed(version)}
+
+
+def damaged(version):
+    return Failed(f"the kit's own copy of version {version} is damaged ({RELEASES / version}). To repair it,"
+                  " remove the kit and install it again")
+
+
+def same(name, wanted):
+    """Is the file on the host the one with this sha256, and root's?"""
+    path = ROOT / name
+    with contextlib.suppress(OSError):
+        info = path.lstat()
+        return stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == FILES[name] \
+            and info.st_uid == os.geteuid() and digest(path.read_bytes()) == wanted
+    return False
+
+
+# --- a new version ---------------------------------------------------------
+
+def fetch():
+    """The commit and the id of main's version. The id is that of the files it
+    installs and their test, so nothing else in the repository changes it."""
+    if not (REPO / "HEAD").exists():
+        run("/usr/bin/git", "init", "--quiet", "--bare", REPO)
+    git("fetch", "--quiet", "--no-tags", URL, "+refs/heads/main:refs/heads/main")
+    commit = git("rev-parse", "refs/heads/main").decode().strip()
+    trees = git("rev-parse", *(f"{commit}:{KIT}/{part}" for part in (
+        f"{LAYOUT}/etc", f"{LAYOUT}/usr/local/bin", TEST)))
+    return commit, hashlib.sha256(trees).hexdigest()[:12]
+
+
+def unpack(commit, new):
+    """The skill's directory. Plain files only: nothing in it can point at
+    something outside it."""
+    new.mkdir(mode=0o755)
+    with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", f"{commit}:{KIT}"))) as tar:
+        for member in tar:
+            path = new / member.name
+            if not path.resolve().is_relative_to(new.resolve()) or not (member.isdir() or member.isfile()):
+                raise Failed(f"{member.name} is not a plain file")
+            if member.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                write(path, tar.extractfile(member).read(), 0o755 if member.mode & 0o100 else 0o644)
+
+
+def stage(commit, name):
+    """Unpack a version next to the others, and see that it can be one."""
+    target, new = RELEASES / name, RELEASES / ".new"
+    shutil.rmtree(new, ignore_errors=True)
+    unpack(commit, new)
+    inside = {str(p.relative_to(new / LAYOUT)) for p in (new / LAYOUT).rglob("*") if p.is_file()} - {SELF}
+    if inside != set(FILES):
+        raise Failed(f"it has other files than this notify-jay-kit knows ({', '.join(sorted(inside ^ set(FILES)))}):"
+                     " run notify-jay-kit self-update, then update --retry")
+    try:
+        compile((new / LAYOUT / NOTIFIER).read_bytes(), NOTIFIER, "exec")
+    except (SyntaxError, ValueError) as exc:
+        raise Failed(f"{NOTIFIER} does not parse: {exc}") from None
+    write(new / LIST, json.dumps({file: digest(data) for file, data in kept(new / LAYOUT).items()}).encode(), 0o644)
+    # main can go back to a version that is still here, as the one rollback
+    # needs. That copy stays, unless it is damaged.
+    with contextlib.suppress(Failed, OSError):
+        if release(name) == release(new.name) and (target / TEST).read_bytes() == (new / TEST).read_bytes():
+            shutil.rmtree(new)
+            return
+    shutil.rmtree(target, ignore_errors=True)
+    new.rename(target)
+
+
+def try_out(name, test, *options):
+    """Its tests, as a user that exists only for this, with no network and
+    nowhere to write but its own /tmp. Twice at most: some tests measure time,
+    and a busy host can fail one of those by chance."""
+    box = ["/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+           *(f"--property={p}" for p in (
+               "DynamicUser=yes", "PrivateNetwork=yes", "PrivateTmp=yes", "PrivateDevices=yes",
+               "ProtectSystem=strict", "ProtectHome=yes", "NoNewPrivileges=yes", "MemoryMax=1G",
+               "TasksMax=500", "RuntimeMaxSec=280", "WorkingDirectory=/tmp"))] if REAL else []
+    cmd = [*box, "/usr/bin/python3", "-B", RELEASES / name / "tests" / test, *options]
+    try:
+        run(*cmd)
+    except Failed:
+        try:
+            run(*cmd)
+        except Failed as exc:
+            raise Failed(f"its tests fail here. {exc}") from None
+
+
+# --- putting files in place ------------------------------------------------
+
+def user_managers():
+    """Accounts whose systemd user manager is running now."""
+    if not REAL:
+        return ["someone"]
+    names = []
+    for line in systemctl("list-units", "--plain", "--no-legend", "--state=active", "user@*.service").splitlines():
+        with contextlib.suppress(ValueError, KeyError):
+            names.append(pwd.getpwuid(int(line.split()[0][len("user@"):-len(".service")])).pw_name)
+    return names
+
+
+def in_user_managers(*args):
+    for name in user_managers():
+        try:
+            systemctl("--user", f"--machine={name}@", *args)
+        except Failed as exc:       # a login that is just ending, for one
+            print(f"warning: {name}'s systemd did not take \"{' '.join(args)}\": {exc}")
+
+
+def put(files, leave=()):
+    """Make the host have these of FILES, and none of the others."""
+    for name, mode in FILES.items():
+        if name in leave:
+            continue
+        if name not in files:
+            (ROOT / name).unlink(missing_ok=True)
+        elif not same(name, digest(files[name])):
+            write(ROOT / name, files[name], mode)
+
+
+def activate():
+    systemctl("daemon-reload")
+    in_user_managers("daemon-reload")
+    systemctl("enable", "--now", f"{FLUSH}.timer")
+    systemctl("--global", "enable", f"{FLUSH}.timer")
+    # An account queues only once a flush has run for it, so do not wait.
+    systemctl("start", "--no-block", f"{FLUSH}.service")
+    in_user_managers("start", "--no-block", f"{FLUSH}.timer", f"{FLUSH}.service")
+    systemctl("enable" if load().get("updates", True) else "disable", "--now", f"{UPDATE}.timer")
+
+
+def put_back(before, leave=()):
+    """What was there before the first install, and only the timers it had. They
+    go off while their files still exist: systemd cannot do it afterwards."""
+    for unit in (FLUSH, UPDATE):
+        if f"etc/systemd/system/{unit}.timer" not in before:
+            with contextlib.suppress(Failed):   # a cut-off install may not have got so far
+                systemctl("disable", "--now", f"{unit}.timer")
+    if f"etc/systemd/user/{FLUSH}.timer" not in before:
+        in_user_managers("stop", f"{FLUSH}.timer")
+        with contextlib.suppress(Failed):
+            systemctl("--global", "disable", f"{FLUSH}.timer")
+    put(before, leave)
+    systemctl("daemon-reload")
+    in_user_managers("daemon-reload")
+
+
+def healthy():
+    """(does notify-jay run at all, is it content with this host's settings)"""
+    try:
+        done = subprocess.run([ROOT / NOTIFIER, "--check"], capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, False
+    return done.stdout.startswith("notify-jay "), done.returncode == 0
+
+
+def undo(state):
+    """Back to the version known to work, or to what was there before any. If
+    this fails too, "pending" stays, and the next run starts here again."""
+    current = state.get("current")
+    if current:
+        put(release(current))
+        activate()
+        wrong = differences(current)
+        if wrong:
+            raise Failed("; ".join(wrong))
+    else:
+        put_back(kept(BEFORE))
+    save(pending=None)
+
+
+def switch(name, commit):
+    state = load()
+    old = state.get("current")
+    if not old:
+        keep_what_is_there()
+    _, liked = healthy() if old else (True, False)
+    save(pending=name)              # from here on, a crash is undone by the next run
+    try:
+        put(release(name))
+        activate()
+        runs, likes = healthy()
+        if not runs or liked and not likes:
+            raise Failed("notify-jay --check does not pass with it")
+        wrong = differences(name)
+        if wrong:
+            raise Failed("; ".join(wrong))
+        save(current=name, commit=commit, pending=None, rejected=None, held=None, previous=old,
+             previous_commit=state.get("commit"), installed=int(time.time()))
+    except BaseException as exc:
+        try:
+            undo(load())
+        except Exception as second:  # noqa: BLE001
+            raise NotRestored(f"{exc}\n\nPutting back what was there failed as well: {second}") from None
+        raise
+    for folder in RELEASES.iterdir():
+        if folder.name not in (name, old):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def keep_what_is_there():
+    shutil.rmtree(BEFORE, ignore_errors=True)
+    for name, mode in FILES.items():
+        if (ROOT / name).is_file():     # a link is kept as the file it leads to
+            write(BEFORE / name, (ROOT / name).read_bytes(), mode)
+
+
+def differences(version):
+    """What is wrong with the host's files, or with the copy they are restored from."""
+    try:
+        release(version)
+        return [f"{ROOT / name} is not the kit's" for name, wanted in listed(version).items()
+                if not same(name, wanted)]
+    except Failed as exc:
+        return [str(exc)]
+
+
+def tell(subject, body):
+    """Through whichever notify-jay works: the one in place, or an earlier one."""
+    state = load()
+    for script in (ROOT / NOTIFIER, *(RELEASES / str(state.get(which)) / LAYOUT / NOTIFIER
+                                      for which in ("current", "previous"))):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            if subprocess.run([script, "--help"], capture_output=True, timeout=60).returncode == 0:
+                subprocess.run([script, subject, body], stdin=subprocess.DEVNULL, timeout=60)
+                return
+
+
+# --- commands --------------------------------------------------------------
+
+def install(*options):
+    if load().get("current"):
+        raise Failed("it is installed already; see update and check")
+    if REAL:
+        for tool in ("git", "openssl"):
+            if not os.path.exists(f"/usr/bin/{tool}"):
+                raise Failed(f"please apt install {tool} first")
+    save(updates="--updates-off" not in options)
+    commit, name = fetch()
+    stage(commit, name)
+    try_out(name, "test_notify_jay.py", "--parallel")
+    switch(name, commit)
+    print(f"installed version {name}, commit {commit[:12]}")
+    if not (ROOT / "etc/notify-jay/notify-jay.conf").exists():
+        print(f"next: write /etc/notify-jay/notify-jay.conf (example: {RELEASES / name}/host/"
+              "notify-jay.conf.example), then notify-jay --check")
+    elif not healthy()[1]:
+        print("notify-jay --check has something to say about this host's settings: look at it now")
+
+
+def update(*options):
+    state = load()
+    current = state.get("current")
+    if not current:
+        raise Failed("nothing is installed yet: use install")
+    wrong = differences(current)
+    if wrong:
+        raise Failed("not updating before this is put right: " + "; ".join(wrong))
+    try:
+        commit, name = fetch()
+    except Failed as exc:
+        days = (time.time() - state.get("fetched", state["installed"])) // 86400
+        if days >= UNREACHABLE_DAYS:
+            raise Failed(f"no contact with {URL} for {days:.0f} days: {exc}") from None
+        print(f"cannot fetch, trying again next time: {exc}")
+        return
+    save(fetched=int(time.time()))
+    if git("show", f"{commit}:{KIT}/{LAYOUT}/{SELF}") != Path(__file__).read_bytes():
+        print("notify-jay-kit itself has a newer version; when it suits you: notify-jay-kit self-update")
+    if name == current:
+        save(rejected=None, held=None)
+        print(f"version {name} is the newest")
+        return
+    if name in (state.get("rejected"), state.get("held")) and "--retry" not in options:
+        print(f"version {name} was undone here; waiting for the next one")
+        return
+    try:
+        git("merge-base", "--is-ancestor", state["commit"], commit)
+    except Failed:
+        raise Failed(f"main no longer contains the installed commit {state['commit'][:12]}. Somebody should"
+                     " find out why; then remove and install.") from None
+    try:
+        stage(commit, name)
+        try_out(name, "test_notify_jay.py", "--parallel")
+        switch(name, commit)
+    except NotRestored as exc:
+        tell("notify-jay is half updated", f"Version {name} did not work on this host, and version {current} could"
+             f" not be put back either. The next run tries that again; to do it now: sudo notify-jay-kit update"
+             f"\n\n{exc}")
+        raise
+    except Exception as exc:  # noqa: BLE001 - whatever it was, the old version is back
+        save(rejected=name)
+        report = (f"The new version {name} of notify-jay did not work on this host. The old one, {current}, is"
+                  f" in place and sent you this.\n\nWhat went wrong: {exc}\n\nIt is not tried again until the kit"
+                  " changes in yair/skills, notify-jay/. To try it anyway: sudo notify-jay-kit update --retry")
+        print(report)
+        tell("notify-jay could not be updated", report)
+        return
+    print(f"updated from {current} to {name}, commit {commit[:12]}")
+
+
+def rollback():
+    state = load()
+    current, previous = state.get("current"), state.get("previous")
+    if not previous:
+        raise Failed("there is no earlier version here")
+    files = release(previous)
+    save(pending=previous)
+    put(files)
+    activate()
+    save(current=previous, commit=state["previous_commit"], previous=None, pending=None, held=current)
+    print(f"back to version {previous}; {current} is not installed again until the kit changes")
+
+
+def check():
+    state = load()
+    current, found = state.get("current"), []
+    if not current:
+        raise Failed("not installed")
+    found += differences(current)
+    if state.get("pending"):
+        found.append("a change is under way, or was cut off; the next update puts it right")
+    if REAL:
+        for unit, wanted in ((FLUSH, True), (UPDATE, state["updates"])):
+            for verb in ("is-enabled", "is-active"):
+                on = not subprocess.run(["/usr/bin/systemctl", verb, "-q", f"{unit}.timer"]).returncode
+                if on != wanted:
+                    found.append(f"{unit}.timer: {verb} says {'yes' if on else 'no'}")
+    # Never run, as root, a file that is not the one we put there.
+    with contextlib.suppress(Failed):
+        if same(NOTIFIER, listed(current).get(NOTIFIER)) and not healthy()[1]:
+            found.append("notify-jay --check, as root, finds a problem: run it")
+    if state.get("previous"):
+        try:
+            release(state["previous"])
+        except Failed:
+            found.append(f"rollback has nothing to go back to: the copy of {state['previous']} is damaged")
+    if not (ROOT / "etc/notify-jay/notify-jay.conf").exists():
+        found.append("there is no /etc/notify-jay/notify-jay.conf")
+    if state.get("rejected"):
+        found.append(f"version {state['rejected']} did not work here and was undone")
+    if state.get("held"):
+        print(f"note: version {state['held']} was rolled back; the next one is installed again")
+    for problem in found:
+        print(f"PROBLEM {problem}")
+    print(f"notify-jay kit: version {current}, commit {state['commit'][:12]}, updates"
+          f" {'on' if state['updates'] else 'off'}, problems: {len(found)}")
+    return 1 if found else 0
+
+
+def updates(*options):
+    if options not in (("on",), ("off",)):
+        raise Failed("say updates on, or updates off")
+    save(updates=options == ("on",))
+    systemctl("enable" if options == ("on",) else "disable", "--now", f"{UPDATE}.timer")
+
+
+def remove():
+    current = load().get("current")
+    if not current:
+        raise Failed("not installed")
+    before, ours, leave = kept(BEFORE), {}, []
+    with contextlib.suppress(Failed):
+        ours = listed(current)
+    for name in FILES:
+        path = ROOT / name
+        # The second case is a remove that was cut off, and is run again.
+        if path.exists() and not same(name, ours.get(name)) \
+                and not (name in before and same(name, digest(before[name]))):
+            print(f"left alone, somebody changed it: {path}")
+            leave.append(name)
+    put_back(before, leave)
+    print(f"put back: {', '.join(before.keys() - set(leave)) or 'nothing'}")
+    if (ROOT / NOTIFIER).exists():
+        print("If that is the host's older copy, see that the sender it calls is still there, and send a test.")
+    else:
+        print("Units with OnFailure=notify-jay@ now report to nobody.")
+    STATE.unlink()
+    shutil.rmtree(DIR)
+    (ROOT / SELF).unlink(missing_ok=True)
+
+
+def self_update():
+    commit, _ = fetch()
+    folder = RELEASES / ".self"
+    shutil.rmtree(folder, ignore_errors=True)
+    unpack(commit, folder)
+    new = folder / LAYOUT / SELF
+    try_out(folder.name, "test_kit.py", "--parallel")
+    if b"notify-jay-kit" not in run("/usr/bin/python3", "-I", new, "--help"):
+        raise Failed("the new one does not run")
+    write(ROOT / SELF, new.read_bytes(), 0o755)
+    shutil.rmtree(folder)
+    print(f"notify-jay-kit is now the one of commit {commit[:12]}")
+
+
+def main(argv):
+    commands = {"install": install, "update": update, "check": check, "rollback": rollback,
+                "updates": updates, "remove": remove, "self-update": self_update}
+    if not argv or argv[0] not in commands:
+        print(__doc__.strip())
+        return 0 if argv in (["-h"], ["--help"]) else 2
+    if REAL and os.geteuid():
+        raise Failed("run this as root")
+    os.umask(0o022)
+    if argv[0] != "check":
+        RELEASES.mkdir(parents=True, exist_ok=True)
+    if DIR.exists():
+        info = DIR.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise Failed(f"{DIR} must be a directory that only root can write to")
+    if argv[0] == "check":
+        return check()
+    # One at a time. The lock is outside DIR, which remove deletes.
+    with open(ROOT / "run/notify-jay-kit.lock", "w", encoding="ascii") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failed("another notify-jay-kit is at work; try again in a minute") from None
+        state = load()
+        if state.get("pending"):
+            print("the last run was cut off; first putting back what worked")
+            undo(state)
+        return commands[argv[0]](*argv[1:])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Failed as exc:
+        sys.exit(f"notify-jay-kit: {exc}")

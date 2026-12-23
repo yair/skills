@@ -1,0 +1,9 @@
+# Tells Yair that a SYSTEM unit failed. Opt a unit in, in its [Unit] section or
+# a drop-in:  OnFailure=notify-jay@%n.service
+# User units use the same line; /etc/systemd/user/ has their template.
+[Unit]
+Description=Notify Yair that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/notify-jay --unit %i

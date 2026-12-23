@@ -1,0 +1,169 @@
+# Adopting notify-jay on a host
+
+For the admin of a host, once. After this the host has no notifier of its own:
+the script, the unit templates and the timers come from the kit in `host/` and
+are kept current by it. Yours are the settings, the secrets, and the list of what
+reports.
+
+Callers keep working as they are: the command line, exit codes, throttle stamps
+and unit names are those of the older copies.
+
+## What changes for a host with an older copy
+
+- One Python script in place of the bash script, the `*-sendmail` it called and
+  the journal filter for user units.
+- A notice about a unit has the failed run's journal only, not the last 80 lines
+  of the unit.
+- A notice that cannot be sent is queued and sent later. So a unit that fails at
+  boot, before there is DNS, can use `OnFailure=` like any other.
+- A failed send does not use up the throttle window. `--help` prints help.
+- The mail server's certificate is checked. The older senders did not.
+- After a refused password, that account sends no mail for a week, or until the
+  password file changes if that is sooner. Then it tries once more. An account that
+  cannot write its state directory cannot remember a refusal: it tries the password
+  again with every notice, and mail servers ban a host for that. So replace a
+  refused password at once.
+- `--urgent`, and Telegram if the host has a bot.
+
+## 1. List what notifies today
+
+In the host's repository:
+
+    grep -rnE 'notify-jay|[a-z]+-sendmail|user-unit-tail|[a-z]+-telegram' . --exclude-dir=.git
+
+and on the host, for what is in no repository:
+
+    sudo grep -rl notify-jay /etc/systemd /etc/cron* /var/spool/cron /usr/local ~/.config/systemd 2>/dev/null
+
+Sort each into **stays** (calls `notify-jay`, or uses `OnFailure=`), **goes** (the
+copy, its sender, its templates, and their lines in your deployer and tests),
+or **to decide** (what reaches Yair another way). An installer that also wires
+units, smartd or cron loses only the kit's files, not those duties. A deployer
+may install a template through a wildcard: check that too. Look hard at:
+
+- **Accounts other than root and yours**, such as the UPS daemon's. Each must be
+  able to read the secrets, or its notices are only journalled.
+- **Sandboxed units.** With no writable state (`ProtectSystem=strict`,
+  `DynamicUser=`) there is no throttle and no queue, but the notice is sent.
+  `RestrictAddressFamilies=` must allow `AF_UNIX`, `AF_INET` and `AF_INET6`.
+- **Callers that also send Telegram themselves, or are meant to be mail only.**
+  If the host has any, either give the kit no bot or set
+  `TELEGRAM_STANDS_IN=no`, or a failed mail becomes two messages.
+- **Other uses of the old sender**, for HTML or other recipients.
+- **Your tests and checks** that run the script with `bash`, check it with
+  `bash -n`, run it from the repository, or list it for drift.
+
+## 2. Write the settings
+
+`/etc/notify-jay/notify-jay.conf`, 0644 root, from your own repository; start
+from `host/notify-jay.conf.example`. Take the addresses and the server from the
+old sender, and point `SMTP_PASSWORD_FILE` at the password file it uses: nothing
+has to move. Two kinds of host:
+
+- **Mail through another host:** `SMTP_HOST`, `SMTP_PASSWORD_FILE`, and
+  `SMTP_TLS_NAME`, the name on that server's certificate.
+- **The host is the mail server:** only `MAIL_FROM` and `MAIL_TO`.
+
+Secrets are root's, mode 0640, with a group or an ACL for the accounts that may
+notify, in a directory those can pass through (0711). They are never in Git,
+argv, Engine or chat.
+
+## 3. Try it beside the old copy
+
+This replaces nothing. From your up-to-date `~/w/skills`:
+
+    cd ~/w/skills/notify-jay
+    /usr/bin/python3 -B tests/test_notify_jay.py --parallel    # all pass; not as root
+    sudo install -m 0755 host/root/usr/local/bin/notify-jay /usr/local/bin/notify-jay-new
+    notify-jay-new --check
+    sudo /usr/local/bin/notify-jay-new --check
+    sudo -u ACCOUNT /usr/local/bin/notify-jay-new --check       # each other account
+
+Every `--check` must say "mail: ready". Only then send one real mail:
+
+    NOTIFY_JAY_STRICT=1 notify-jay-new "test of the new notify-jay" "Nothing is wrong."; echo $?
+
+It must print 0. If not, stop and read `journalctl --user -t notify-jay -n 5`.
+**If the login was refused, do not try again** before you know why: the mail
+server bans the host after a few refusals.
+
+Then run your callers' own tests against `notify-jay-new` (run it directly, not
+through `bash`), and one sandboxed caller in its real sandbox, for example with a
+drop-in for a single run. Report what broke, and what the old copy did that this
+does not. Afterwards:
+`sudo rm /usr/local/bin/notify-jay-new`.
+
+## 4. Switch
+
+First take the kit's files (the paths under `host/root/`) out of your deployer
+and its drift check, or the two will undo each other; keep your `OnFailure=`
+drop-ins. Add `sudo /usr/local/sbin/notify-jay-kit check` to the drift check. Then:
+
+    sudo apt install git openssl curl
+    cd "$(mktemp -d)" &&
+    curl -fsSLO https://raw.githubusercontent.com/yair/skills/main/notify-jay/host/root/usr/local/sbin/notify-jay-kit &&
+    python3 -I notify-jay-kit --help &&
+    sudo install -D -m 0755 notify-jay-kit /usr/local/sbin/notify-jay-kit &&
+    sudo /usr/local/sbin/notify-jay-kit install &&
+    sudo /usr/local/sbin/notify-jay-kit check
+
+`install` takes half a minute: it runs the tests first. It keeps what it replaces.
+If it fails, the old copy is back in place. It turns on the flush timers, root's
+and every account's, and the daily update.
+
+**Leave the old sender and helpers where they are for now** (`*-sendmail`,
+`user-unit-tail`): the old copy cannot mail without them, and "Undoing it" brings
+the old copy back. Delete them once the host has run well for some weeks and
+step 1 found no other use.
+
+## 5. Prove it
+
+    U=notify-jay-proof-$(date +%s)
+    sudo systemd-run --unit=$U -p OnFailure=notify-jay@$U.service.service /bin/false
+    systemd-run --user --unit=$U -p OnFailure=notify-jay@$U.service.service /bin/false
+
+(`.service.service` is right: the first belongs to the unit's name.) Ask Yair
+whether both mails came. Then clean up:
+
+    sudo systemctl reset-failed $U; systemctl --user reset-failed $U
+    sudo rm /var/lib/notify-jay/unit-$U.service
+    rm "${XDG_STATE_HOME:-$HOME/.local/state}/notify-jay/user-$(id -un)-unit-$U.service"
+
+Also check `systemctl show -p OnFailure UNIT` for each unit that had opted in, and
+one caller from each odd group of step 1. Write in the host's documentation what
+reports, what does not, and where the settings are.
+
+## Undoing it
+
+    sudo /usr/local/sbin/notify-jay-kit remove
+
+puts back the files the first install replaced, stops the updates and removes
+itself. Settings, secrets and queues stay. The old copy needs its old sender: put
+that back first if it is gone, and send a test afterwards. Then restore the lines
+in your deployer.
+
+## Updates
+
+`notify-jay-update.timer` looks at `main` of yair/skills daily. If the kit
+changed, the new version's tests run in a sandbox without network; then it is
+installed and checked. If anything fails, the old version is put back and one
+notice says so. No test here proves that a real mail server takes its mail, so
+whoever changes the kit tries it on one host first.
+
+A change to the kit is therefore live, as root, on every host within about a day
+of landing. Treat it as a change to all of them.
+
+    sudo /usr/local/sbin/notify-jay-kit update          # now
+    sudo /usr/local/sbin/notify-jay-kit rollback        # the version before, until the kit changes
+    sudo /usr/local/sbin/notify-jay-kit updates off     # hold this host
+
+`notify-jay-kit` itself is never updated by the timer, so that what can undo a bad
+version does not change with it. `update` says when there is a newer one:
+
+    sudo /usr/local/sbin/notify-jay-kit self-update
+
+The tests protect against mistakes, not malice: whoever can land on `main` has
+root on the hosts that adopt this.
+
+What one host needs and others do not belongs in the settings, as a new key whose
+default is the old behaviour. If that does not fit, change this skill, not a copy.

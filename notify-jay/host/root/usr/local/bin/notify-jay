@@ -1,0 +1,826 @@
+#!/usr/bin/python3 -I
+"""notify-jay: how a host tells Yair that something needs attention.
+
+  notify-jay "subject" ["body"]            body also read from stdin if piped
+  some_command 2>&1 | notify-jay "backup failed"
+  notify-jay --every 21600 --key disk-full "subject" ["body"]
+  notify-jay --urgent "subject" ["body"]
+  notify-jay --unit NAME [--user-unit]     used by the notify-jay@ templates
+  notify-jay --flush                       send what is queued (a timer does)
+  notify-jay --check                       show the setup; sends nothing
+
+Write for a person reading mail: say what failed, what it affects, and what to
+do or where to look next. If you have a JSON blob or a stack trace, put a line
+or two of plain summary first and a trimmed excerpt after it.
+
+What it does:
+  - Always records the notice in journald:  journalctl -t notify-jay
+    (root's in the system journal, anyone else's with --user).
+  - Sends it by mail. Telegram is used for --urgent, together with mail, and
+    otherwise only when mail is not set up or fails (not even then on a host
+    with TELEGRAM_STANDS_IN=no).
+  - Queues what it could not send and sends it later, with the time it
+    happened, for every account whose --flush timer runs. For any other
+    account the notice is only journalled, and the next one is not throttled.
+    The same goes for an account that may not read the channels' secrets.
+  - --every SECONDS --key KEY: at most one notice per KEY in that time. The
+    rest are only journalled, and counted in the next one. Use it for anything
+    that recurs. Each account has its own keys.
+  - Never fails its caller and takes at most about 16 seconds from the end of
+    any piped input (--unit: 10 more, to read the journal): it exits 0
+    whatever happens. The exception is NOTIFY_JAY_STRICT=1, for callers that
+    retry by themselves until the mail is out: exit 1 when the mail was not
+    sent now. Then nothing is queued and Telegram does not stand in for mail.
+    A throttled notice exits 0.
+
+A systemd unit opts in with this line in [Unit], system and user units alike:
+  OnFailure=notify-jay@%n.service
+
+Everything about the host is in /etc/notify-jay/notify-jay.conf.
+"""
+import contextlib
+import fcntl
+import json
+import os
+import pwd
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+VERSION = "1"
+# Overrides are for tests, and a privileged run ignores them: they name a
+# program to run and files to read.
+ENV = {} if os.geteuid() == 0 or os.geteuid() != os.getuid() else os.environ
+CONF = ENV.get("NOTIFY_JAY_CONF", "/etc/notify-jay/notify-jay.conf")
+JOURNAL = ENV.get("NOTIFY_JAY_JOURNAL", "/run/systemd/journal/socket")
+SENDER = ENV.get("NOTIFY_JAY_SENDER")       # replaces every channel, and the queue
+STRICT = os.environ.get("NOTIFY_JAY_STRICT") == "1"
+KEYS = {"MAIL_FROM", "MAIL_TO", "SMTP_HOST", "SMTP_PORT", "SMTP_USER",
+        "SMTP_PASSWORD_FILE", "SMTP_TLS_NAME", "TELEGRAM_TOKEN_FILE",
+        "TELEGRAM_CHAT_ID_FILE", "TELEGRAM_API", "TELEGRAM_STANDS_IN"}
+UNIT_EVERY = 21600          # one notice per failing unit in six hours
+QUEUE_MAX = 100             # notices; the oldest go first
+QUEUE_DAYS = 14
+# Seconds. A caller may itself give up after 20 (golem's ups-notify), so the
+# first try has one budget for everything; --flush can afford to wait.
+FIRST_TRY = {"total": 15, "mail": 9, "telegram": 6}
+RETRY = {"total": 60, "mail": 40, "telegram": 20}
+FLUSH_TIME = 300            # then the next --flush goes on
+UNIT_TIME = 10              # for everything --unit asks systemd and the journal
+LOCK_TIME = 3
+# After a refused login, do not try that password again for a week: mail
+# servers ban an address after a few refusals.
+REFUSED_REST = 7 * 86400
+HOST = socket.gethostname().split(".")[0]
+
+
+class NotSetUp(Exception):
+    """The channel has no configuration here."""
+
+
+class Denied(Exception):
+    """This account may not read the channel's secret."""
+
+
+class LoginRefused(Exception):
+    """The mail server does not accept the password."""
+
+
+class Rejected(Exception):
+    """The server answered, and does not want this message."""
+
+
+def account():
+    """(name, home). A service with DynamicUser= has a uid that may have no
+    entry anywhere; it still has something to say."""
+    try:
+        entry = pwd.getpwuid(os.geteuid())
+        return entry.pw_name, entry.pw_dir
+    except KeyError:
+        return f"uid {os.geteuid()}", "/nonexistent"
+
+
+# --- journal ---------------------------------------------------------------
+
+def journal(text, priority=4):
+    """One entry through journald's native socket, tagged notify-jay."""
+    data = clip(text, 16000, 16000).encode("utf-8", "replace")
+    entry = (b"MESSAGE\n" + struct.pack("<Q", len(data)) + data + b"\n"
+             + b"PRIORITY=%d\nSYSLOG_IDENTIFIER=notify-jay\n" % priority)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.5)
+            s.connect(JOURNAL)
+            s.send(entry)
+    except OSError as exc:
+        with contextlib.suppress(Exception):
+            print(f"notify-jay: journal unavailable ({exc}): {text}", file=sys.stderr)
+
+
+def clip(text, head, tail):
+    if len(text) <= head + tail:
+        return text
+    cut = f"[... {len(text) - head - tail} characters cut ...]"
+    return f"{text[:head]}\n{cut}\n{text[len(text) - tail:]}"
+
+
+def shorten(line, limit):
+    """For subjects: stays one line, which a mail header must."""
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+# --- configuration ---------------------------------------------------------
+
+def load_conf():
+    """KEY=VALUE lines. Problems are reported, never raised."""
+    conf, problems = {}, []
+    try:
+        with open(CONF, encoding="utf-8") as fh:
+            for n, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                key, sep, value = line.partition("=")
+                key, value = key.strip(), value.strip()
+                if not sep or key not in KEYS:
+                    problems.append(f"{CONF}:{n}: not a known KEY=VALUE line")
+                    continue
+                if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
+                    value = value[1:-1]
+                if value:
+                    conf[key] = value
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"cannot read {CONF}: {exc}")
+    return conf, problems
+
+
+def read_secret(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = fh.read().strip()
+    except PermissionError:
+        raise Denied(f"{account()[0]} may not read {path}") from None
+    if not value:
+        raise OSError(f"{path} is empty")
+    return value
+
+
+# --- channels: each runs in its own process, see attempt() -----------------
+
+def password_stamp(info):
+    return f"{info.st_mtime_ns}-{info.st_ino}"
+
+
+def was_refused(state, stamp):
+    """True for a week after the password file with this stamp was refused."""
+    with contextlib.suppress(OSError, ValueError):
+        with open(os.path.join(state, ".mail-refused"), encoding="ascii") as fh:
+            when, refused = fh.read().split()
+        return refused == stamp and 0 <= time.time() - int(when) < REFUSED_REST
+    return False
+
+
+def mail_resting(conf, state):
+    with contextlib.suppress(KeyError, OSError):
+        return was_refused(state, password_stamp(os.stat(conf["SMTP_PASSWORD_FILE"])))
+    return False
+
+
+def log_in(smtp, state, stamp):
+    """One login at a time per account, and none after a refusal: when ten
+    units fail at once, a bad password must still be tried only once."""
+    import smtplib
+    with contextlib.ExitStack() as stack:
+        # With no usable state directory the notice still goes out.
+        with contextlib.suppress(OSError):
+            lock = stack.enter_context(open(os.path.join(state, ".mail-login"), "a", encoding="ascii"))
+            fcntl.flock(lock, fcntl.LOCK_EX)    # attempt() ends a long wait
+        if was_refused(state, stamp):
+            raise LoginRefused("the server refused this password a moment ago")
+        try:
+            smtp.auth("PLAIN", smtp.auth_plain)     # one mechanism, so one refusal
+        except smtplib.SMTPAuthenticationError as exc:
+            # Only the code: the server's text could repeat what we sent.
+            if exc.smtp_code < 500:
+                raise OSError(f"login failed, the server answered {exc.smtp_code}") from None
+            with contextlib.suppress(OSError):
+                replace(os.path.join(state, ".mail-refused"), f"{int(time.time())} {stamp}\n")
+            raise LoginRefused(f"the server answered {exc.smtp_code} to the login") from None
+
+
+def send_mail(conf, state, notice, limit):
+    if not (conf.get("MAIL_FROM") and conf.get("MAIL_TO")):
+        raise NotSetUp
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+    from email.utils import formataddr, formatdate
+
+    password = None
+    if conf.get("SMTP_PASSWORD_FILE"):
+        try:
+            # The stamp first: if the file changes now, the old stamp is noted.
+            stamp = password_stamp(os.stat(conf["SMTP_PASSWORD_FILE"]))
+            password = read_secret(conf["SMTP_PASSWORD_FILE"])
+        except FileNotFoundError:
+            raise NotSetUp from None            # the mailbox does not exist yet
+        except PermissionError:                 # not even into its directory
+            raise Denied(f"{account()[0]} may not read {conf['SMTP_PASSWORD_FILE']}") from None
+    msg = EmailMessage()
+    msg["From"] = formataddr((HOST, conf["MAIL_FROM"]))
+    msg["To"] = conf["MAIL_TO"]
+    msg["Subject"] = f"[{HOST}] {shorten(notice['subject'], 300)}"
+    msg["Date"] = formatdate(notice["time"], localtime=True)
+    # The same on every try, so that a mail server can drop a second copy when
+    # an acceptance was lost on the way back.
+    msg["Message-ID"] = f"<{notice['id']}.notify-jay@{conf['MAIL_FROM'].rpartition('@')[2]}>"
+    msg.set_content(clip(notice["body"], 50000, 150000) + "\n")
+    host = conf.get("SMTP_HOST", "127.0.0.1")
+    smtp = smtplib.SMTP(host, int(conf.get("SMTP_PORT", "587" if password else "25")), timeout=limit)
+    if password:
+        # Never hand the password to a server that is not the one meant: away
+        # from home, a short host name can resolve to anything.
+        name = conf.get("SMTP_TLS_NAME", host)
+
+        class Named(ssl.SSLContext):
+            def wrap_socket(self, sock, **kw):
+                return super().wrap_socket(sock, **{**kw, "server_hostname": name})
+
+        context = Named(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_default_certs()
+        smtp.starttls(context=context)
+        smtp.ehlo()
+        smtp.user, smtp.password = conf.get("SMTP_USER", conf["MAIL_FROM"]), password
+        log_in(smtp, state, stamp)
+    try:
+        smtp.send_message(msg)
+    except (smtplib.SMTPDataError, smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused) as exc:
+        raise Rejected(str(exc)) from None
+    # Accepted. How the connection ends does not matter any more.
+
+
+def send_telegram(conf, state, notice, limit):
+    if not (conf.get("TELEGRAM_TOKEN_FILE") and conf.get("TELEGRAM_CHAT_ID_FILE")):
+        raise NotSetUp
+    import urllib.error
+    import urllib.request
+    try:
+        token = read_secret(conf["TELEGRAM_TOKEN_FILE"])
+        chat = read_secret(conf["TELEGRAM_CHAT_ID_FILE"])
+    except FileNotFoundError:
+        raise NotSetUp from None
+    # Telegram refuses more than 4096 UTF-16 units. A journal ends with the
+    # reason, so keep the end as well as the beginning.
+    text = f"[{HOST}] {shorten(notice['subject'], 200)}\n\n{clip(notice['body'], 500, 1200)}".strip()
+    try:
+        request = urllib.request.Request(
+            f"{conf.get('TELEGRAM_API', 'https://api.telegram.org')}/bot{token}/sendMessage",
+            data=json.dumps({"chat_id": chat, "text": text,
+                             "disable_notification": not notice["urgent"],
+                             "link_preview_options": {"is_disabled": True}}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=limit) as answer:
+            if not json.load(answer).get("ok"):
+                raise Rejected("Telegram did not accept the message")
+    except urllib.error.HTTPError as exc:
+        kind = Rejected if exc.code in (400, 413) else OSError
+        raise kind(f"Telegram answered HTTP {exc.code}") from None
+    except Rejected:
+        raise
+    except Exception as exc:                    # never let the URL, so the token, out
+        raise OSError(str(exc).replace(token, "<token>")) from None
+
+
+def send_override(conf, state, notice, limit):
+    subprocess.run([SENDER, "--subject", f"[{HOST}] {notice['subject']}"],
+                   input=notice["body"] + "\n", text=True, check=True, timeout=limit,
+                   stdout=subprocess.DEVNULL)
+
+
+CHANNELS = {"mail": send_mail, "telegram": send_telegram, "override": send_override}
+
+
+def attempt(name, conf, state, notice, limit, on_sent):
+    """(outcome, detail): sent, absent, denied, refused, rejected or failed.
+
+    The channel runs in a child process, because only killing it ends a DNS
+    lookup or a stuck connection for certain. Nothing is sent after its time.
+    The child itself runs on_sent, so that a notice that went out is off the
+    queue even if this process is killed at that moment."""
+    if limit < 1:
+        return "failed", "no time left"
+    reader, writer = os.pipe()
+    child = os.fork()
+    if name == "override":                      # a program, with children of its own
+        with contextlib.suppress(OSError):      # done on both sides: either may be first
+            os.setpgid(child, child)
+    if child == 0:
+        outcome = ("failed", "")
+        try:
+            os.close(reader)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(int(limit) + 1)        # should the parent be gone
+            CHANNELS[name](conf, state, notice, limit)
+            outcome = ("sent", "")
+            with contextlib.suppress(Exception):
+                on_sent()
+        except NotSetUp:
+            outcome = ("absent", "")
+        except Denied as exc:
+            outcome = ("denied", str(exc))
+        except LoginRefused as exc:
+            outcome = ("refused", str(exc))
+        except Rejected as exc:
+            outcome = ("rejected", str(exc))
+        except BaseException as exc:  # noqa: BLE001 - every failure is a result
+            outcome = ("failed", f"{type(exc).__name__}: {exc}")
+        finally:
+            with contextlib.suppress(OSError):
+                os.write(writer, json.dumps([outcome[0], outcome[1][:300]]).encode())
+            os._exit(0)
+    os.close(writer)
+    try:
+        if select.select([reader], [], [], limit)[0]:
+            with contextlib.suppress(ValueError):
+                return tuple(json.loads(os.read(reader, 4096)))
+            return "failed", "the sending process died"
+        return "failed", f"no answer in {limit:.0f} s"
+    finally:
+        os.close(reader)
+        with contextlib.suppress(OSError):
+            (os.killpg if name == "override" else os.kill)(child, signal.SIGKILL)
+        with contextlib.suppress(OSError):
+            os.waitpid(child, 0)
+
+
+def stands_in(conf):
+    return conf.get("TELEGRAM_STANDS_IN", "yes").lower() != "no"
+
+
+def deliver(conf, state, notice, limits, began, on_sent=lambda: None):
+    """{channel: outcome}. Everything but success and absence is journalled."""
+    end = began + limits["total"]
+    outcomes = {}
+
+    def go(name, extra=""):
+        left = min(limits.get(name, limits["total"]), end - time.monotonic())
+        what = {**notice, "body": notice["body"] + extra}
+        outcomes[name], detail = attempt(name, conf, state, what, left, on_sent)
+        if outcomes[name] not in ("sent", "absent"):
+            journal(f"{name} {outcomes[name]} for \"{notice['subject']}\": {detail}", 3)
+
+    if SENDER:
+        go("override")
+        return outcomes
+    if mail_resting(conf, state):
+        outcomes["mail"] = "refused"
+    else:
+        go("mail")
+    if STRICT and outcomes["mail"] != "sent":
+        return outcomes                         # the caller retries; do not add noise
+    if notice["urgent"] or outcomes["mail"] != "sent" and stands_in(conf):
+        extra = ""
+        if outcomes["mail"] == "refused":
+            extra = (f"\n\n(Mail from {HOST} is off: the server refused the password in"
+                     f" {conf['SMTP_PASSWORD_FILE']}. It is tried again when that file changes.)")
+        go("telegram", extra)
+    return outcomes
+
+
+# --- state: throttle stamps and the queue ----------------------------------
+
+def state_dir():
+    if ENV.get("NOTIFY_JAY_STATE"):
+        return ENV["NOTIFY_JAY_STATE"]
+    if os.geteuid() == 0:
+        return "/var/lib/notify-jay"
+    base = ENV.get("XDG_STATE_HOME")
+    if not base:
+        # HOME may be unset (golem's upsmon child runs without one).
+        home = ENV.get("HOME") or account()[1]
+        base = os.path.join(home, ".local/state")
+    return os.path.join(base, "notify-jay")
+
+
+def journal_hint():
+    if os.geteuid() == 0:
+        return "sudo journalctl -t notify-jay"
+    return f"journalctl --user -t notify-jay, as {account()[0]}"
+
+
+@contextlib.contextmanager
+def locked(state):
+    """Short: guards the stamps and which files are in the queue. Never held
+    while anything is sent."""
+    with open(os.path.join(state, ".lock"), "a", encoding="ascii") as lock:
+        end = time.monotonic() + LOCK_TIME
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise TimeoutError(f"{state} stayed locked for {LOCK_TIME} s") from None
+                time.sleep(0.02)
+        yield
+
+
+def replace(path, text):
+    temporary = f"{path}.{os.getpid()}.new"
+    with open(temporary, "w", encoding="ascii") as fh:
+        fh.write(text)
+    os.replace(temporary, path)
+
+
+class Throttle:
+    """A stamp file per key: time of the last notice, number held since."""
+
+    def __init__(self, state, key, every, now):
+        name = re.sub(rb"[^A-Za-z0-9@._-]", b"_", os.fsencode(key)).decode()[:200]
+        self.path = os.path.join(state, name.lstrip(".") or "_")
+        self.key, self.every, self.now = key, every, now
+        self.last, self.held = self._read()
+
+    def _read(self):
+        try:
+            with open(self.path, encoding="ascii") as fh:
+                lines = fh.read().split()
+            return int(lines[0]), int(lines[1]) if len(lines) > 1 else 0
+        except (OSError, ValueError, IndexError):
+            return 0, 0
+
+    def closed(self):
+        # A stamp from the future (the clock was wrong) does not count.
+        return 0 <= self.now - self.last < self.every
+
+    def hold(self):
+        replace(self.path, f"{self.last}\n{self.held + 1}\n")
+
+    def use(self):
+        replace(self.path, f"{self.now}\n0\n")
+
+    def give_back(self):
+        """The notice was lost, so the window must not count as used. Leaves
+        the stamp alone if a later notice has used it since."""
+        last, held = self._read()
+        if last == self.now:
+            replace(self.path, f"{self.last}\n{self.held + 1 + held}\n")
+
+
+def queue_dir(state):
+    return os.path.join(state, ".queue")
+
+
+def flush_marker(state):
+    """Written by --flush: without a timer, nobody would empty the queue."""
+    return os.path.join(state, ".flushed")
+
+
+def queued(folder):
+    try:
+        return sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    except FileNotFoundError:
+        return []
+
+
+def open_locked(path):
+    """The open, locked queue file, or None if it is in use or gone."""
+    try:
+        fh = open(path, encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.fstat(fh.fileno()).st_nlink:
+            return fh
+    except OSError:
+        pass
+    fh.close()
+    return None
+
+
+def remove(path):
+    """Off the queue. A file that cannot be deleted is emptied, which --flush
+    takes as sent: failing to tidy up must not mean sending it again."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        journal(f"cannot delete a finished queue file: {exc}", 3)
+        with contextlib.suppress(OSError):
+            os.truncate(path, 0)
+
+
+def enqueue(state, notice):
+    """Write the notice down before it is sent. Called with the state locked.
+    Returns (path, open file); the file stays locked while it is being sent."""
+    folder = queue_dir(state)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    names = queued(folder)
+    excess = len(names) - QUEUE_MAX + 1
+    for name in names:
+        if excess <= 0:
+            break
+        old = open_locked(os.path.join(folder, name))
+        if old:                                 # else it is being sent right now
+            with old:
+                remove(old.name)
+            journal(f"queue full: dropped {name}, its text is in the entries above", 3)
+            excess -= 1
+    path = os.path.join(folder, f"{notice['id']}.json")
+    temporary = os.path.join(folder, f".{notice['id']}.new")
+    fh = open(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        json.dump(notice, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+        os.rename(temporary, path)
+    except BaseException:
+        fh.close()
+        remove(temporary)
+        raise
+    return path, fh
+
+
+def flush(state, conf):
+    folder = queue_dir(state)
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    with open(flush_marker(state), "w", encoding="ascii"):
+        pass
+    now = time.time()
+    order = []
+    for name in queued(folder):
+        with contextlib.suppress(OSError):
+            # The file's mtime says when it is next in line.
+            order.append((os.stat(os.path.join(folder, name)).st_mtime, name))
+    unreachable, end = 0, time.monotonic() + FLUSH_TIME
+    for due, name in sorted(order):
+        if unreachable == 2 or time.monotonic() > end:
+            break
+        if now < due <= now + 6 * 3600:
+            continue
+        path = os.path.join(folder, name)
+        fh = open_locked(path)
+        if not fh:
+            continue
+        with fh:
+            if not os.fstat(fh.fileno()).st_size:   # sent, see remove()
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+                continue
+            try:
+                raw = json.load(fh)
+                notice = {"id": re.sub(r"[^\w-]", "_", str(raw["id"])), "subject": str(raw["subject"]),
+                          "body": str(raw["body"]), "urgent": bool(raw["urgent"]), "time": float(raw["time"])}
+                when = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(notice["time"]))
+            except Exception as exc:  # noqa: BLE001 - one bad file must not stop the rest
+                journal(f"dropped unreadable queue file {name}: {type(exc).__name__}", 3)
+                remove(path)
+                continue
+            age = now - notice["time"]
+            if age > QUEUE_DAYS * 86400:
+                journal(f"gave up after {QUEUE_DAYS} days on \"{notice['subject']}\" from {when}", 3)
+                remove(path)
+                continue
+            notice["body"] = (f"(Delayed: this happened at {when}. {HOST} could not send it then.)"
+                              f"\n\n{notice['body']}")
+            outcomes = deliver(conf, state, notice, RETRY, time.monotonic(),
+                               lambda path=path: remove(path))
+            if "sent" in outcomes.values():
+                remove(path)
+                journal(f"sent from the queue: \"{notice['subject']}\" from {when}", 6)
+                continue
+            # To the back of the line; a message a server does not want waits
+            # longer each time, one that found no server does not. Mail decides
+            # when it is in use: Telegram's no says nothing about mail's return.
+            decides = "telegram" if outcomes.get("mail") in (None, "absent", "refused") else "mail"
+            unwanted = outcomes.get(decides) == "rejected"
+            wait = min(max(age, 600), 6 * 3600) if unwanted else 0
+            with contextlib.suppress(OSError):
+                os.utime(path, (time.time(), time.time() + wait))
+            unreachable += not unwanted
+
+
+# --- a failed systemd unit -------------------------------------------------
+
+def output_of(cmd, limit):
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                              stdin=subprocess.DEVNULL, timeout=max(limit, 0.1))
+    except subprocess.TimeoutExpired:
+        return f"({cmd[0]} took too long)\n"
+    except OSError as exc:
+        return f"({cmd[0]} failed: {exc})\n"
+    if done.returncode and not done.stdout:
+        return f"({cmd[0]} failed, exit {done.returncode}: {done.stderr.strip()[:300]})\n"
+    return done.stdout
+
+
+def unit_notice(unit, user):
+    """Subject, body and throttle key for a failed unit.
+
+    The journal excerpt is that of the failed run only. Matching the whole
+    unit (journalctl -u) also finds every process that ever ran in its cgroup:
+    on golem that once mailed 80 lines of old, unrelated sudo commands."""
+    if "." not in unit:
+        unit += ".service"
+    journalctl = ["/usr/bin/journalctl"] + (["--user"] if user else [])
+    systemctl = ["/usr/bin/systemctl"] + (["--user"] if user else [])
+    prefix = "USER_" if user else ""
+    end = time.monotonic() + UNIT_TIME
+
+    def ask(*cmd):
+        return output_of(cmd, end - time.monotonic())
+
+    output_of(["/usr/bin/journalctl", "--sync"], 3)     # the last lines may be in flight
+    run = result = ""
+    # systemd tells an OnFailure= unit what failed, unless several did at once.
+    if os.environ.get("MONITOR_UNIT") == unit:
+        run = os.environ.get("MONITOR_INVOCATION_ID", "")
+        result = os.environ.get("MONITOR_SERVICE_RESULT", "")
+    if not run:
+        for line in ask(*journalctl, f"{prefix}UNIT={unit}", "-r", "-n", "1000",
+                        "-o", "json").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("UNIT_RESULT") and entry.get(f"{prefix}INVOCATION_ID"):
+                run, result = entry[f"{prefix}INVOCATION_ID"], entry["UNIT_RESULT"]
+                break
+    if run:
+        what = "Journal of the failed run"
+        match = [f"{prefix}INVOCATION_ID={run}", "+", f"_SYSTEMD_INVOCATION_ID={run}"]
+    else:
+        what = "No failed run found in the journal. The manager's last lines about it"
+        match = [f"{prefix}UNIT={unit}"]
+    lines = ask(*journalctl, "--no-pager", "-n", "80", *match)
+    who = account()[0]
+    whose = f"user unit {unit} (of {who})" if user else f"unit {unit}"
+    body = (f"The systemd {whose} failed on {HOST}{f' ({result})' if result else ''}.\n"
+            f"Look at it with: systemctl {'--user ' if user else ''}status {unit}\n\n{what}:\n\n{lines}")
+    stdout = ask(*systemctl, "show", "-p", "StandardOutput", "--value", unit).strip()
+    if stdout and not stdout.startswith(("journal", "inherit", "kmsg", "(")):
+        # Only say so. t3code's log, for one, can hold a pairing token.
+        body += f"\nNote: its own output goes to {stdout}, so it is not included here.\n"
+    if user:
+        return f"user unit failed: {who}/{unit}", body, f"user-{who}-unit-{unit}"
+    return f"unit failed: {unit}", body, f"unit-{unit}"
+
+
+# --- the command line ------------------------------------------------------
+
+def check(conf, problems, state):
+    print(f"notify-jay {VERSION} on {HOST}, as {account()[0]}")
+    ready = 0
+    for channel, needed, secrets in (
+            ("mail", ("MAIL_FROM", "MAIL_TO"), ("SMTP_PASSWORD_FILE",)),
+            ("telegram", ("TELEGRAM_TOKEN_FILE", "TELEGRAM_CHAT_ID_FILE"),
+             ("TELEGRAM_TOKEN_FILE", "TELEGRAM_CHAT_ID_FILE"))):
+        missing = [k for k in needed if k not in conf]
+        status = f"not set up ({', '.join(missing)} not in {CONF})" if missing else "ready"
+        for key in secrets:
+            if not missing and key in conf:
+                try:
+                    read_secret(conf[key])
+                except (OSError, Denied) as exc:
+                    status = f"not usable: {exc}"
+        if channel == "mail" and status == "ready" and mail_resting(conf, state):
+            status = f"not usable: the server refused the password in {conf['SMTP_PASSWORD_FILE']}"
+        ready += status == "ready"
+        print(f"{channel}: {status}")
+        if status.startswith("not usable"):
+            problems.append(f"{channel} {status}")
+    if not ready:
+        problems.append("no channel is ready: notices are only journalled")
+    print(f"queued: {len(queued(queue_dir(state)))} ({queue_dir(state)})")
+    try:
+        last = os.stat(flush_marker(state)).st_mtime
+        print(f"last flush: {time.strftime('%Y-%m-%d %H:%M', time.localtime(last))}")
+        if time.time() - last > 86400:
+            problems.append("no --flush for over a day: is notify-jay-flush.timer running?")
+    except OSError:
+        print("last flush: never, so this account's notices are not queued")
+    for problem in problems:
+        print(f"problem: {problem}")
+    return 1 if problems else 0
+
+
+def notify(conf, state, subject, body, every, key, urgent):
+    subject = " ".join(subject.split()) or f"{HOST} notification"
+    began, now = time.monotonic(), time.time()
+    journal(f"{subject} — {body}" if body else subject)
+    notice = {"id": f"{time.time_ns()}-{os.getpid()}", "subject": subject, "body": body,
+              "urgent": urgent, "time": now}
+
+    throttle = path = fh = None
+    throttled = every > 0 and key
+    try:
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        with locked(state):
+            if throttled:
+                throttle = Throttle(state, key, every, int(now))
+                if throttle.closed():
+                    throttle.hold()
+                    journal(f"throttled (not sent, key {key}, window {every}s): {subject}", 6)
+                    return 0
+                if throttle.held:
+                    notice["body"] += (f"\n\n({throttle.held} more of these were journalled without"
+                                       f" mail since the last one: {journal_hint()})")
+            # The queue file first: being killed in between must not leave a
+            # used window and nothing to send.
+            if not STRICT and not SENDER and os.path.exists(flush_marker(state)):
+                path, fh = enqueue(state, notice)
+            if throttle:
+                throttle.use()
+    except OSError as exc:
+        # A sandboxed service may have nowhere to write; that is its normal state.
+        journal(f"no throttle or queue for this notice, sending it anyway: {exc}", 3 if throttled else 6)
+
+    outcomes = deliver(conf, state, notice, FIRST_TRY, began,
+                       (lambda: remove(path)) if path else lambda: None)
+    sent = "sent" in outcomes.values()
+    # A channel in the configuration whose secret file is still missing is worth
+    # waiting for. A host with no channel is not, nor an account that may use none.
+    usable = ["mail"] if "MAIL_TO" in conf and outcomes.get("mail") != "denied" else []
+    if "TELEGRAM_CHAT_ID_FILE" in conf and (urgent or stands_in(conf)) and outcomes.get("telegram") != "denied":
+        usable.append("telegram")
+    if path and (sent or not usable):
+        remove(path)
+        path = None
+    if fh:
+        fh.close()
+    if not sent and path:
+        journal(f"queued, will be sent later: {subject}", 5)
+    elif not sent and throttle:
+        with contextlib.suppress(OSError), locked(state):
+            throttle.give_back()
+    return 0 if sent else 1
+
+
+def main(argv):
+    every, key, urgent, unit, user_unit = 0, "", False, None, False
+    while argv:
+        option = argv[0]
+        if option in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        if option == "--":
+            argv = argv[1:]
+            break
+        if option in ("--every", "--key", "--unit"):
+            value = argv[1] if len(argv) > 1 else ""
+            argv = argv[2:]
+            if option == "--every":
+                every = int(value) if value.isascii() and value.isdigit() else 0
+            elif option == "--key":
+                key = value
+            else:
+                unit = value
+        elif option == "--urgent":
+            urgent, argv = True, argv[1:]
+        elif option == "--user-unit":
+            user_unit, argv = True, argv[1:]
+        elif option in ("--flush", "--check"):
+            conf, problems = load_conf()
+            if option == "--check":
+                return check(conf, problems, state_dir())
+            flush(state_dir(), conf)
+            return 0
+        else:
+            break                               # the subject, whatever it looks like
+
+    conf, problems = load_conf()
+    for problem in problems:
+        journal(problem, 3)
+    if unit:
+        subject, body, key = unit_notice(unit, user_unit)
+        every = every or UNIT_EVERY
+    else:
+        subject = argv[0] if argv else ""
+        body = argv[1] if len(argv) > 1 else ""
+        if not body and sys.stdin and not sys.stdin.isatty():
+            body = sys.stdin.buffer.read().decode("utf-8", "replace")
+        body = body.rstrip("\n")
+    # Arguments that are not UTF-8 arrive as surrogates, which nothing can send.
+    subject, body = (t.encode("utf-8", "replace").decode() for t in (subject, body))
+    return notify(conf, state_dir(), subject, body, every, key, urgent)
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+        sys.stdout.flush()
+    except Exception as exc:  # noqa: BLE001 - a notifier must not break its caller
+        journal(f"notify-jay itself failed ({type(exc).__name__}: {exc}): {sys.argv[1:]}", 3)
+        code = 1
+    asked = sys.argv[1:2] == ["--check"]
+    # Not sys.exit: closing a broken output pipe must not turn into a failure.
+    os._exit(code if STRICT or asked else 0)

@@ -1,0 +1,9 @@
+# Sends the notices that could not be sent when they happened.
+[Unit]
+Description=Send queued notices
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/notify-jay --flush
+# It mostly finds an empty queue; do not log each start.
+LogLevelMax=notice

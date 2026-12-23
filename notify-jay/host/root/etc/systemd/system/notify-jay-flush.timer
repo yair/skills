@@ -1,0 +1,11 @@
+[Unit]
+Description=Send queued notices every ten minutes
+
+[Timer]
+# Also right after it is first enabled: notices are queued only once this has run.
+OnActiveSec=1
+OnCalendar=*:4/10
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

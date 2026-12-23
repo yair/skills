@@ -1,0 +1,10 @@
+# Keeps notify-jay at the version on yair/skills main: tested before it is
+# used, put back if it does not work. See notify-jay-kit --help.
+[Unit]
+Description=Update notify-jay
+OnFailure=notify-jay@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/notify-jay-kit update
+Nice=10
