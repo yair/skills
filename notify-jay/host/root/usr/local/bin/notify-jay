@@ -709,7 +709,8 @@ def unit_notice(unit, user):
     def ask(*cmd):
         return output_of(cmd, end - time.monotonic())
 
-    output_of(["/usr/bin/journalctl", "--sync"], 3)     # the last lines may be in flight
+    # The last lines may be in flight. Only root may ask the journal to catch up.
+    synced = not output_of(["/usr/bin/journalctl", "--sync"], 3).startswith("(")
     run = result = ""
     # systemd tells an OnFailure= unit what failed, unless several did at once.
     if os.environ.get("MONITOR_UNIT") == unit:
@@ -726,6 +727,13 @@ def unit_notice(unit, user):
                 run, result = entry[f"{prefix}INVOCATION_ID"], entry["UNIT_RESULT"]
                 break
     strays = False
+    if not synced:
+        # Wait for systemd's own word on the failed run, then a moment for the unit's.
+        for _ in range(8):
+            if not run or '"UNIT_RESULT"' in ask(*journalctl, "-o", "json", "-n", "20", f"{prefix}INVOCATION_ID={run}"):
+                break
+            time.sleep(0.5)
+        time.sleep(0.5)
     if run:
         what = "Journal of the failed run"
         lines, strays = run_lines(lambda *args: ask(*journalctl, "--all", "-o", "json", *args), run, unit, user, prefix)

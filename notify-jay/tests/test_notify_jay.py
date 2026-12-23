@@ -748,6 +748,24 @@ class Safety(Base):
             self.assertEqual(body.count(" ? job[7]: "), int(user))
             self.assertIn(f"_UID={os.getuid()}" if user else "_SYSTEMD_UNIT=x.service", asked[1])
 
+    def test_waits_for_a_journal_it_may_not_sync(self):
+        failed = json.dumps({"MESSAGE": "Failed", "UNIT_RESULT": "exit-code", "USER_INVOCATION_ID": "abc",
+                             "__REALTIME_TIMESTAMP": "5000000"})
+        for sync, arrives, waits in (("", 0, 0), ("(journalctl failed, exit 1: Permission denied)\n", 3, 4),
+                                     ("(journalctl failed, exit 1: Permission denied)\n", 99, 9)):
+            slept = []
+
+            def answers(cmd, _limit, sync=sync, arrives=arrives, slept=slept):
+                if "--sync" in cmd:
+                    return sync
+                return failed if "json" in cmd and "--since" not in cmd and len(slept) >= arrives else ""
+            module = self.notifier(answers)
+            with unittest.mock.patch.dict(os.environ, MONITOR_UNIT="x.service", MONITOR_INVOCATION_ID="abc"), \
+                    unittest.mock.patch.object(module.time, "sleep", slept.append):
+                _, body, _ = module.unit_notice("x", True)
+            self.assertEqual(len(slept), waits)
+            self.assertEqual("]: Failed" in body, arrives < 99)
+
     def test_check_connect(self):
         env = self.tls()
         self.assertEqual(self.run_it("--check", "--connect", env=env), 0, self.out)
