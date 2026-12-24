@@ -10,9 +10,9 @@
 //
 // SCHEMA: this reads the V1 `state.sqlite` (projection_threads,
 // projection_thread_activities, projection_thread_messages), frozen since
-// 0.1.0. Current threads live in `statev2.sqlite`; inspect its tables with
-// `sqlite3 -readonly COPY .tables` and adapt the queries before trusting
-// results. Imports point at the checkout's TypeScript sources directly.
+// 0.1.0. Current threads live in `statev2.sqlite`: file-links-v2/ next to
+// this file reads that schema and is the harness to start from. Imports
+// point at the checkout's TypeScript sources directly.
 import { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import {

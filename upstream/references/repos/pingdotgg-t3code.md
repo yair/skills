@@ -15,7 +15,7 @@ zhizi repo.
 
 | | |
 |---|---|
-| Checkout | `~/w/t3code`. `origin` = pingdotgg/t3code (partial clone); `fork` = yair/t3code |
+| Checkout | `~/w/t3code`. `origin` = pingdotgg/t3code (partial clone); `fork` = yair/t3code. Between pieces of work it is kept without `node_modules` (about 5 GB) and without extra worktrees; `pnpm install` brings it back |
 | Pushing | `git push fork <branch>` only. Never push to `origin` |
 | Branch | `fix/<slug>` from fresh `origin/main` |
 | PR body draft | `~/w/t3code/.git/PR_BODY_<issue>.md`. Keep it there, edit it, `gh pr edit --body-file` |
@@ -33,6 +33,12 @@ zhizi repo.
   you can state in one paragraph.
 - Yair's install trails main. Compare `git tag --contains <sha>` with the
   version under `~/.t3/runtime/versions/`.
+- Main moves faster than a PR. Before building, and again before rebasing
+  a stale PR, check what current main actually does with the failing input,
+  with a real-data replay (in §2) if real threads are involved. Maintainers
+  closed #10553 with four click-time PRs in four days. After that, a replay
+  of Yair's history found almost no real case left for our evidence
+  matcher, and the work was dropped (brain ef417400).
 
 ## 2. Fix
 
@@ -115,8 +121,15 @@ The frozen V1 `state.sqlite` holds threads from before 0.1.0. Open the copy
 read-only and count outcomes: fixed, unchanged, regressed, moved from one
 existing file to another. Count the change's raw proposals as well as its
 final behaviour, or a safety gate in the replay hides the cases it blocks.
-[`../examples/replay-file-links.ts`](../examples/replay-file-links.ts) is the
-example from #20861. In the PR, report only counts. **Delete the copy** when
+Keep "intent unknown" as its own class, and check a target's dates before
+calling it a regression: disk state today is not disk state then.
+[`../examples/file-links-v2/`](../examples/file-links-v2/README.md) is the
+current harness. It reads the V2 schema, runs main's real server search and
+models web and mobile separately, and its README lists the setup and the
+schema notes. The older
+[`../examples/replay-file-links.ts`](../examples/replay-file-links.ts) (V1
+schema, from #20861) is the shortest example of the shape. In the PR, report
+only counts. **Delete the copy** when
 you're done, and say that you did.
 
 ## 3. Adversarial review
