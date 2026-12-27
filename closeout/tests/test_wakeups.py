@@ -207,6 +207,9 @@ class Wakeups(Base):
         text = next(i for i in rep.items if i.key == "follow:" + TASK_DONE).text
         self.assertIn("finished work", text)
         self.assertIn("ends when you settle", text)
+        # The OK line beside it doesn't claim that nothing can post.
+        self.assertEqual([i.text for i in rep.items if i.level == "OK"],
+                         ["no wake-up of this session's T3 thread needs a decision"])
         # Beside it, the follow of an unfinished task is still a question.
         self.set_db(tasks=tasks, mrs=[], follows=[follow(TASK_DONE, ends_when_settled=True),
                                                   follow(TASK_OPEN, ends_when_settled=False)])

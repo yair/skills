@@ -148,13 +148,15 @@ For each FOREIGN item, offer these options:
 Settling a T3 thread doesn't stop what posts into it, and each post makes
 it active again. The user then has to come back and ask it to unfollow.
 So before the debrief, list every automation that can post into this
-session's thread and ask the user about each one (the one exception: a
-file match you have shown to be inactive, below). **Never end, move or
+session's thread and ask the user about each one. Two exceptions, both
+below: a follow that Engine marks `ends_when_settled: true`, and a file
+match you have shown to be inactive. **Never end, move or
 pause one on your own**, not even one this session made, and not even a
 follow that Engine opened by itself when this session ran `task new`,
 `claim`, `grab` or `submit`.
 
-A finished task's Engine follow needs no question. It delivers only
+An Engine follow marked `ends_when_settled: true` (`engine task follows`)
+needs no question. Its task is finished, so it delivers only
 comments, such as "deployed", and Engine ends it by itself at its next
 warden run (every 15 minutes) after the thread is settled, archived or
 deleted. The checker lists it as INFO ("ends when you settle"); leave it
