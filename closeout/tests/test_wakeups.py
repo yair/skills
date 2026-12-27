@@ -12,6 +12,7 @@ import sys
 import time
 import unittest
 import uuid
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_false_positives import SCRIPT, Base, TASK_DONE, TASK_OPEN, load  # noqa: E402
@@ -437,6 +438,33 @@ class Wakeups(Base):
         settings = self.write(os.path.join(browser, "config.json"), f'{{"hook": "{INBOX}"}}\n')
         other = self.write(os.path.join(self.tmp.name, ".config", "desk", "sub", "id"), THREAD + "\n")
         self.assertEqual(self.keys(self.wake()), sorted([self.fkey(settings, 1), self.fkey(other, 1)]))
+
+    def test_skipped_browser_data_is_named_when_the_scan_runs_out_of_time(self):
+        browser = os.path.join(self.tmp.name, ".config", "vivaldi")
+        self.write(os.path.join(browser, "Local State"), "{}\n")
+        self.write(os.path.join(browser, "Default", "id"), THREAD + "\n")
+        late, clock, real_short = [], time.time, self.co.short
+
+        def short(path):  # time runs out as the browser is met
+            late.extend([1] if path == browser else [])
+            return real_short(path)
+        with mock.patch.object(self.co, "short", short), \
+                mock.patch.object(self.co.time, "time", lambda: clock() + 1000 * len(late)):
+            hits = self.co.files_naming({THREAD: "thread id"})
+        self.assertIn(("browsers", "", "browser and Electron app data not searched below the top level: "
+                       "~/.config/vivaldi"), hits)
+        self.assertEqual([h[0] for h in hits if "scan stopped" in h[2]], ["scan"])
+
+    def test_skipped_browser_data_is_named_in_full(self):
+        xdg = os.path.join(self.tmp.name, "x" * 90)
+        for name in ("chromium", "vivaldi"):
+            self.write(os.path.join(xdg, name, "Local State"), "{}\n")
+            self.write(os.path.join(xdg, name, "Default", "id"), THREAD + "\n")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg}):
+            rep = self.wake()
+        self.assertEqual([i.text for i in rep.items if i.key == "browsers"],
+                         ["browser and Electron app data not searched below the top level: "
+                          f"~/{'x' * 90}/chromium, ~/{'x' * 90}/vivaldi"])
 
     def test_the_marker_never_hides_a_whole_root(self):
         config = os.path.join(self.tmp.name, ".config")

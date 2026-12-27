@@ -1766,6 +1766,17 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                 hits.append((key, f"crontab line {n}", what))
     hits += at_jobs_naming(needles)
     seen, unreadable, browsers = set(), 0, []
+
+    def result():
+        """The hits, plus what was not searched: also when time ran out."""
+        if unreadable:
+            hits.append(("unreadable", "", f"{unreadable} file(s) in the scanned directories could not be read "
+                         "(permissions): a sender there would not be seen"))
+        if browsers:  # whole paths: cut short, two of them can look the same
+            hits.append(("browsers", "", "browser and Electron app data not searched below the top level: "
+                         + ", ".join(clean_text(b, None) for b in sorted(set(browsers)))))
+        return merge_copies(hits)
+
     for base in wake_file_roots():
         if os.path.isfile(base):
             walk = [(os.path.dirname(base), [], [os.path.basename(base)])]
@@ -1781,7 +1792,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
             for f in sorted(files):
                 if time.time() > deadline:
                     hits.append(("scan", "", f"{short(base)} scan stopped after {budget:.0f}s"))
-                    return merge_copies(hits)
+                    return result()
                 path = os.path.realpath(os.path.join(d, f))
                 if path in seen:
                     continue
@@ -1804,13 +1815,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
                     what = _matched(line, needles)
                     if what:
                         hits.append((key, f"{short(path)}:{n}", what))
-    if unreadable:
-        hits.append(("unreadable", "", f"{unreadable} file(s) in the scanned directories could not be read "
-                     "(permissions): a sender there would not be seen"))
-    if browsers:
-        hits.append(("browsers", "", "browser and Electron app data not searched below the top level: "
-                     + ", ".join(clean_text(b) for b in sorted(set(browsers)))))
-    return merge_copies(hits)
+    return result()
 
 
 def clean_text(x, limit=80):
