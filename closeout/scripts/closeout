@@ -1918,13 +1918,14 @@ def _check_wakeups(rep, con, tid):
             task = f.get("task", "")
             t = engine_json("task", "show", task) or {}
             title = clean_text(t.get("title") or "?", 70)
-            # A finished task's follow, which Engine itself ends after the
-            # thread is settled. Only a plain true says so: an Engine without
-            # the field has no such follows, and its follows are wake-ups.
-            if f.get("ends_when_settled") is True:
-                rep.add("INFO", "wake", "follow:" + task,
-                        f"Engine follow of task {task[:8]} ({t.get('status') or '?'}: {title}) "
-                        "ends when you settle: Engine posts only comments here until then")
+            unfollow = f"engine task unfollow {task[:8]} --by {f.get('actor')} --inbox {f.get('inbox')}"
+            # Engine keeps a finished task's follow for late comments
+            # ("deployed"). A session that is closing out expects none, so
+            # ending it needs no question. An unreadable status does.
+            if t.get("status") in ("done", "abandoned"):
+                rep.add("AUTO", "wake", "follow:" + task,
+                        f"Engine still follows task {task[:8]} for this thread, but it is {t['status']}: {title}",
+                        unfollow)
                 continue
             found += 1
             events = ", ".join(f.get("events") or []) or "?"
@@ -1933,7 +1934,7 @@ def _check_wakeups(rep, con, tid):
                     f"held by {f.get('actor')}; Engine posts here on: {events}",
                     "ask: keep it (leave the thread unsettled, or snooze it) / move it (engine task follow "
                     f"{task[:8]} --inbox <other inbox URL> --by ACTOR, then unfollow here) / stop it "
-                    f"(engine task unfollow {task[:8]} --by {f.get('actor')} --inbox {f.get('inbox')})")
+                    f"({unfollow})")
 
     rows, err = _q(con, "select subagent_id, child_thread_id, status, origin from "
                         "orchestration_v2_projection_subagents where thread_id = ? and completed_at is null", (tid,))

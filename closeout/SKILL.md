@@ -39,7 +39,7 @@ open items, each with a `->` next action. What it checks:
 | live | files written outside any repository, unless a repository owns an identical copy |
 | procs | shell jobs the session started that are still running |
 | FOREIGN | dirty files in the same repositories that this session did not write |
-| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox (except one marked `ends_when_settled: true`, a finished task's, which Engine ends once the thread is settled: listed as INFO); T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs reporting to it; T3 PR watches on it (these work the other way round: settling the thread ends them); crontab lines, `at` jobs, and files that name the thread or its inbox in the config directory (`$XDG_CONFIG_HOME`, `~/.config`), every systemd user-unit directory (systemd's own lists: the running manager's `UnitPath` and `systemd-analyze --user unit-paths`, which includes `~/.local/share/systemd/user`, `/usr/local/lib/systemd/user` and `$XDG_RUNTIME_DIR/systemd/transient` where `systemd-run --user` timers live; symlinked ones at their target), `/etc/systemd/user`, `/etc/cron.d` and `/etc/crontab`. Each one is a question for the user (step 4), never something to end on your own. A source the checker couldn't read (Engine down, T3's database locked, the scan out of time) is an `unchecked:` WAKE item: the gate fails closed. Recent inbox senders are listed as INFO |
+| WAKE | automations that can still post into this session's T3 thread once it is settled: open Engine follows on its inbox (a finished task's is `AUTO` instead: unfollow it); T3 scheduled tasks bound to it that can still run (its own inbox excepted); delegated work and T3 workflow runs reporting to it; T3 PR watches on it (these work the other way round: settling the thread ends them); crontab lines, `at` jobs, and files that name the thread or its inbox in the config directory (`$XDG_CONFIG_HOME`, `~/.config`), every systemd user-unit directory (systemd's own lists: the running manager's `UnitPath` and `systemd-analyze --user unit-paths`, which includes `~/.local/share/systemd/user`, `/usr/local/lib/systemd/user` and `$XDG_RUNTIME_DIR/systemd/transient` where `systemd-run --user` timers live; symlinked ones at their target), `/etc/systemd/user`, `/etc/cron.d` and `/etc/crontab`. Each one is a question for the user (step 4), never something to end on your own. A source the checker couldn't read (Engine down, T3's database locked, the scan out of time) is an `unchecked:` WAKE item: the gate fails closed. Recent inbox senders are listed as INFO |
 | PARKED | never blocks: untracked files hidden only by the repository's local `.git/info/exclude`. It is listed every time on purpose, as a reminder |
 
 Authorship comes from the transcript: tool writes (Write/Edit/apply_patch),
@@ -86,9 +86,13 @@ Do these without asking, using the session's own Engine actor:
   repository's rules let the session land
 - file Engine tasks and brain todos for intents that are unambiguous
 - write the brain entries from the knowledge list
+- unfollow finished tasks: run the `engine task unfollow` command of each
+  such `AUTO` line. Engine keeps following a `done` or `abandoned` task so
+  that late comments ("deployed") arrive, and a session that is closing
+  out expects none
 - stop background jobs and monitors this session started and no longer
-  needs. Wake-ups (step 4) are different: they are the user's call, even
-  the ones this session made
+  needs. All other wake-ups (step 4) are the user's call, even the ones
+  this session made
 - remove worktrees whose task is done (`engine worktree rm`)
 - finish the session's *own* routine flow when the work is already
   complete and verified: commit on its task branch and `engine submit`
@@ -96,11 +100,12 @@ Do these without asking, using the session's own Engine actor:
 Never do these on your own: discard or delete work, push to a remote
 outside the Engine landing flow, deploy to a live system, adjudicate a
 change, decide an ambiguous intent, touch another session's files, or end,
-move or pause anything that can wake the thread.
+move or pause anything else that can wake the thread.
 Those go to the user. When it is unclear which side something falls on,
 ask. Asking costs a turn; guessing wrong can lose work.
 
-Then run `closeout check` again.
+Then run `closeout check` again: landing finishes tasks, so new follows to
+end may show up.
 
 ## 4. Stop and ask: what is still open
 
@@ -148,20 +153,12 @@ For each FOREIGN item, offer these options:
 Settling a T3 thread doesn't stop what posts into it, and each post makes
 it active again. The user then has to come back and ask it to unfollow.
 So before the debrief, list every automation that can post into this
-session's thread and ask the user about each one. Two exceptions, both
-below: a follow that Engine marks `ends_when_settled: true`, and a file
-match you have shown to be inactive. **Never end, move or
+session's thread and ask the user about each one. Two exceptions: the
+Engine follow of a finished task, which step 3 ends, and a file match you
+have shown to be inactive, below. **Never end, move or
 pause one on your own**, not even one this session made, and not even a
 follow that Engine opened by itself when this session ran `task new`,
 `claim`, `grab` or `submit`.
-
-An Engine follow marked `ends_when_settled: true` (`engine task follows`)
-needs no question. Its task is finished, so it delivers only
-comments, such as "deployed", and Engine ends it by itself at its next
-warden run (every 15 minutes) after the thread is settled, archived or
-deleted. The checker lists it as INFO ("ends when you settle"); leave it
-alone. A snoozed or unsettled thread keeps it, and a comment that arrives
-between settling and that warden run still wakes the thread.
 
 The checker's WAKE items are the start. Then check what it can't see:
 

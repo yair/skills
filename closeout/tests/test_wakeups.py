@@ -195,33 +195,26 @@ class Wakeups(Base):
         self.assertIn("open work", item.text)
         self.assertIn(f"engine task unfollow {TASK_OPEN[:8]} --by claude --inbox {INBOX}", item.action)
 
-    def test_follow_that_ends_on_settling_is_info(self):
-        def follow(task, **extra):
-            return {"task": task, "inbox": INBOX, "actor": "claude", "events": ["comment", "done"], **extra}
-        tasks = [{"id": TASK_DONE, "title": "finished work", "status": "done"},
-                 {"id": TASK_OPEN, "title": "open work", "status": "in-progress"}]
-        self.set_db(tasks=tasks, mrs=[], follows=[follow(TASK_DONE, ends_when_settled=True)])
-        rep = self.wake()
-        self.assertEqual(self.keys(rep), [])
-        self.assertEqual(self.keys(rep, "INFO"), ["follow:" + TASK_DONE])
-        text = next(i for i in rep.items if i.key == "follow:" + TASK_DONE).text
-        self.assertIn("finished work", text)
-        self.assertIn("ends when you settle", text)
-        # The OK line beside it doesn't claim that nothing can post.
-        self.assertEqual([i.text for i in rep.items if i.level == "OK"],
-                         ["no wake-up of this session's T3 thread needs a decision"])
-        # Beside it, the follow of an unfinished task is still a question.
-        self.set_db(tasks=tasks, mrs=[], follows=[follow(TASK_DONE, ends_when_settled=True),
-                                                  follow(TASK_OPEN, ends_when_settled=False)])
-        self.assertEqual(self.keys(self.wake()), ["follow:" + TASK_OPEN])
+    def test_follow_of_a_finished_task_is_unfollowed_without_asking(self):
+        def follow(task):
+            return {"task": task, "inbox": INBOX, "actor": "claude", "events": ["comment", "done"]}
+        for status in ("done", "abandoned"):
+            with self.subTest(status=status):
+                self.set_db(tasks=[{"id": TASK_DONE, "title": "finished work", "status": status},
+                                   {"id": TASK_OPEN, "title": "open work", "status": "in-progress"}],
+                            mrs=[], follows=[follow(TASK_DONE), follow(TASK_OPEN)])
+                rep = self.wake()
+                self.assertEqual(self.keys(rep), ["follow:" + TASK_OPEN])
+                self.assertEqual(self.keys(rep, "AUTO"), ["follow:" + TASK_DONE])
+                item = next(i for i in rep.items if i.level == "AUTO")
+                self.assertIn("finished work", item.text)
+                self.assertEqual(item.action, f"engine task unfollow {TASK_DONE[:8]} --by claude --inbox {INBOX}")
 
-    def test_only_a_plain_true_ends_on_settling(self):
-        # An Engine without the field, or with a value it never documented.
-        for extra in ({}, {"ends_when_settled": None}, {"ends_when_settled": "true"}, {"ends_when_settled": 1}):
-            with self.subTest(extra=extra):
-                self.set_db(tasks=[{"id": TASK_DONE, "title": "finished work", "status": "done"}], mrs=[], follows=[
-                    {"task": TASK_DONE, "inbox": INBOX, "actor": "claude", "events": ["comment"], **extra}])
-                self.assertEqual(self.keys(self.wake()), ["follow:" + TASK_DONE])
+    def test_follow_of_a_task_that_cannot_be_read_is_a_question(self):
+        self.set_db(tasks=[], mrs=[], follows=[
+            {"task": TASK_DONE, "inbox": INBOX, "actor": "claude", "events": ["comment"]}])
+        rep = self.wake()
+        self.assertEqual((self.keys(rep), self.keys(rep, "AUTO")), (["follow:" + TASK_DONE], []))
 
     def test_failed_follow_listing_is_said(self):
         self.set_db(tasks=[], mrs=[], follows_fail=True)
