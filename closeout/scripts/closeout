@@ -1739,11 +1739,19 @@ def at_jobs_naming(needles):
     return hits
 
 
+# Every Chromium-based browser and Electron app keeps this file at the top of
+# its data directory, over the profiles, caches and databases below it.
+CHROMIUM_MARKER = "Local State"
+
+
 def files_naming(needles, budget=WAKE_SCAN_BUDGET):
     """Crontab lines, `at` jobs, and small files under the config, systemd
     unit and system crontab locations (wake_file_roots) that contain the
-    thread id or an inbox id: where a sender is configured. Returns
-    [(key, where, what matched)]; never a line's text."""
+    thread id or an inbox id: where a sender is configured. A browser's
+    data directory is read at its top level only: below it lies what the
+    browser stored, such as the T3 page of this very thread, and there is
+    enough of it to use up the budget. Returns [(key, where, what matched)];
+    never a line's text."""
     hits, deadline = [], time.time() + budget
     rc, out, err = run(["crontab", "-l"], timeout=5)
     if rc != 0 and not re.search(r"\bno crontab\b", err):
@@ -1757,7 +1765,7 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
             if what:
                 hits.append((key, f"crontab line {n}", what))
     hits += at_jobs_naming(needles)
-    seen, unreadable = set(), 0
+    seen, unreadable, browsers = set(), 0, []
     for base in wake_file_roots():
         if os.path.isfile(base):
             walk = [(os.path.dirname(base), [], [os.path.basename(base)])]
@@ -1766,6 +1774,9 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
         for d, dirs, files in walk:
             if d[len(base):].count(os.sep) >= 4:
                 dirs[:] = []
+            if d != base and dirs and CHROMIUM_MARKER in files:  # a root itself is always walked
+                dirs[:] = []
+                browsers.append(short(d))
             dirs[:] = sorted(x for x in dirs if not x.startswith("."))
             for f in sorted(files):
                 if time.time() > deadline:
@@ -1796,6 +1807,9 @@ def files_naming(needles, budget=WAKE_SCAN_BUDGET):
     if unreadable:
         hits.append(("unreadable", "", f"{unreadable} file(s) in the scanned directories could not be read "
                      "(permissions): a sender there would not be seen"))
+    if browsers:
+        hits.append(("browsers", "", "browser and Electron app data not searched below the top level: "
+                     + ", ".join(clean_text(b) for b in sorted(set(browsers)))))
     return merge_copies(hits)
 
 
@@ -1971,8 +1985,8 @@ def _check_wakeups(rep, con, tid):
         if key == "unchecked":
             unchecked(rep, where, what, "crontab -l" if where == "crontab" else "atq; at -c N")
             continue
-        if key == "unreadable":
-            rep.add("INFO", "wake", "unreadable", what)
+        if key in ("unreadable", "browsers"):
+            rep.add("INFO", "wake", key, what)
             continue
         found += 1
         # Only where and what matched: the line itself may hold an inbox URL and its token.

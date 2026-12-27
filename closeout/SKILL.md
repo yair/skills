@@ -191,7 +191,10 @@ The checker's WAKE items are the start. Then check what it can't see:
   `/etc`. It can't see other accounts, other hosts, a script that builds
   the thread id when it runs, files over 64 KiB, files more than four
   directories deep, or files it can't read (it counts those in an INFO
-  line).
+  line). A browser's or Electron app's data directory (one with a
+  `Local State` file, such as `~/.config/vivaldi`) is searched at its top
+  level only, because the browser stores this thread's page there; an INFO
+  line names each one.
 - **INFO inbox senders** that look like automations and match nothing
   above, such as a poller that reads its thread id from somewhere else.
 

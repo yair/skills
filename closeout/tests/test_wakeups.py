@@ -423,6 +423,29 @@ class Wakeups(Base):
         rep = self.wake()
         self.assertEqual(self.keys(rep), [self.ckey(2), self.fkey(os.path.realpath(os.path.join(cfg, "thread-id")), 1)])
 
+    def test_browser_data_is_searched_at_its_top_level_only(self):
+        # b454b368: a browser with this thread's T3 page open stores its id.
+        browser = os.path.join(self.tmp.name, ".config", "vivaldi")
+        self.write(os.path.join(browser, "Local State"), "{}\n")
+        self.write(os.path.join(browser, "Default", "Local Storage", "leveldb", "1.log"), f"\0{THREAD}\0\n")
+        self.write(os.path.join(browser, "Default", "Sessions", "Tabs_1"), f"\0{THREAD}\0\n")
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), [])
+        self.assertEqual([i.text for i in rep.items if i.key == "browsers"],
+                         ["browser and Electron app data not searched below the top level: ~/.config/vivaldi"])
+        # An Electron app's own settings, and everything beside it, still count.
+        settings = self.write(os.path.join(browser, "config.json"), f'{{"hook": "{INBOX}"}}\n')
+        other = self.write(os.path.join(self.tmp.name, ".config", "desk", "sub", "id"), THREAD + "\n")
+        self.assertEqual(self.keys(self.wake()), sorted([self.fkey(settings, 1), self.fkey(other, 1)]))
+
+    def test_the_marker_never_hides_a_whole_root(self):
+        config = os.path.join(self.tmp.name, ".config")
+        self.write(os.path.join(config, "Local State"), "{}\n")
+        desk = self.write(os.path.join(config, "desk", "id"), THREAD + "\n")
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), [self.fkey(desk, 1)])
+        self.assertEqual([i for i in rep.items if i.key == "browsers"], [])
+
     def test_manager_only_unit_directory_is_scanned(self):
         # unit-starters round 27, applied to the file scan: the running
         # manager may load from a directory the analyzer doesn't list.
