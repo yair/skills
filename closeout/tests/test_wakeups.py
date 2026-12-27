@@ -5,6 +5,7 @@ engine and a fake crontab on PATH."""
 import hashlib
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -209,6 +210,17 @@ class Wakeups(Base):
                 item = next(i for i in rep.items if i.level == "AUTO")
                 self.assertIn("finished work", item.text)
                 self.assertEqual(item.action, f"engine task unfollow {TASK_DONE[:8]} --by claude --inbox {INBOX}")
+
+    def test_unfollow_command_quotes_the_holder(self):
+        # Review round 1 F1: the session runs this command as printed.
+        for status, level in (("done", "AUTO"), ("in-progress", "WAKE")):
+            with self.subTest(status=status):
+                self.set_db(tasks=[{"id": TASK_DONE, "title": "work", "status": status}], mrs=[], follows=[
+                    {"task": TASK_DONE, "inbox": INBOX, "actor": "QA Lead", "events": ["comment"]}])
+                action = next(i for i in self.wake().items if i.level == level).action
+                command = action[action.index("engine task unfollow"):].rstrip(")")
+                self.assertEqual(shlex.split(command), ["engine", "task", "unfollow", TASK_DONE[:8],
+                                                        "--by", "QA Lead", "--inbox", INBOX])
 
     def test_follow_of_a_task_that_cannot_be_read_is_a_question(self):
         self.set_db(tasks=[], mrs=[], follows=[

@@ -1918,7 +1918,8 @@ def _check_wakeups(rep, con, tid):
             task = f.get("task", "")
             t = engine_json("task", "show", task) or {}
             title = clean_text(t.get("title") or "?", 70)
-            unfollow = f"engine task unfollow {task[:8]} --by {f.get('actor')} --inbox {f.get('inbox')}"
+            holder = shlex.quote(str(f.get("actor")))  # may hold a space: "QA Lead"
+            unfollow = f"engine task unfollow {task[:8]} --by {holder} --inbox {f.get('inbox')}"
             # Engine keeps a finished task's follow for late comments
             # ("deployed"). A session that is closing out expects none, so
             # ending it needs no question. An unreadable status does.
