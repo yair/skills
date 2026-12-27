@@ -13,7 +13,7 @@ import unittest
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_false_positives import SCRIPT, Base, TASK_OPEN, load  # noqa: E402
+from test_false_positives import SCRIPT, Base, TASK_DONE, TASK_OPEN, load  # noqa: E402
 from test_unit_starters import FAKE_BUSCTL  # noqa: E402
 
 THREAD = "mcp:aaaaaaaa-1111-4222-8333-444444444444"
@@ -194,6 +194,31 @@ class Wakeups(Base):
         item = next(i for i in rep.items if i.level == "WAKE")
         self.assertIn("open work", item.text)
         self.assertIn(f"engine task unfollow {TASK_OPEN[:8]} --by claude --inbox {INBOX}", item.action)
+
+    def test_follow_that_ends_on_settling_is_info(self):
+        def follow(task, **extra):
+            return {"task": task, "inbox": INBOX, "actor": "claude", "events": ["comment", "done"], **extra}
+        tasks = [{"id": TASK_DONE, "title": "finished work", "status": "done"},
+                 {"id": TASK_OPEN, "title": "open work", "status": "in-progress"}]
+        self.set_db(tasks=tasks, mrs=[], follows=[follow(TASK_DONE, ends_when_settled=True)])
+        rep = self.wake()
+        self.assertEqual(self.keys(rep), [])
+        self.assertEqual(self.keys(rep, "INFO"), ["follow:" + TASK_DONE])
+        text = next(i for i in rep.items if i.key == "follow:" + TASK_DONE).text
+        self.assertIn("finished work", text)
+        self.assertIn("ends when you settle", text)
+        # Beside it, the follow of an unfinished task is still a question.
+        self.set_db(tasks=tasks, mrs=[], follows=[follow(TASK_DONE, ends_when_settled=True),
+                                                  follow(TASK_OPEN, ends_when_settled=False)])
+        self.assertEqual(self.keys(self.wake()), ["follow:" + TASK_OPEN])
+
+    def test_only_a_plain_true_ends_on_settling(self):
+        # An Engine without the field, or with a value it never documented.
+        for extra in ({}, {"ends_when_settled": None}, {"ends_when_settled": "true"}, {"ends_when_settled": 1}):
+            with self.subTest(extra=extra):
+                self.set_db(tasks=[{"id": TASK_DONE, "title": "finished work", "status": "done"}], mrs=[], follows=[
+                    {"task": TASK_DONE, "inbox": INBOX, "actor": "claude", "events": ["comment"], **extra}])
+                self.assertEqual(self.keys(self.wake()), ["follow:" + TASK_DONE])
 
     def test_failed_follow_listing_is_said(self):
         self.set_db(tasks=[], mrs=[], follows_fail=True)

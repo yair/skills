@@ -1915,10 +1915,18 @@ def _check_wakeups(rep, con, tid):
         for f in (follows or {}).get("follows", []):
             if f.get("inbox") not in inboxes:
                 continue
-            found += 1
             task = f.get("task", "")
             t = engine_json("task", "show", task) or {}
             title = clean_text(t.get("title") or "?", 70)
+            # A finished task's follow, which Engine itself ends after the
+            # thread is settled. Only a plain true says so: an Engine without
+            # the field has no such follows, and its follows are wake-ups.
+            if f.get("ends_when_settled") is True:
+                rep.add("INFO", "wake", "follow:" + task,
+                        f"Engine follow of task {task[:8]} ({t.get('status') or '?'}: {title}) "
+                        "ends when you settle: Engine posts only comments here until then")
+                continue
+            found += 1
             events = ", ".join(f.get("events") or []) or "?"
             rep.add("WAKE", "wake", "follow:" + task,
                     f"Engine follow of task {task[:8]} ({t.get('status') or '?'}: {title}), "
