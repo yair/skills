@@ -227,6 +227,7 @@ class Wakeups(Base):
         self.set_db(tasks=[], mrs=[], follows_fail=True)
         rep = self.wake()
         self.assertEqual(self.keys(rep), ["unchecked:follows"])  # the gate fails closed
+        self.assertNotIn("OK", [i.level for i in rep.items])  # and no line beside it says all is well
         self.assertEqual(self.keys(self.wake(["unchecked:follows"])), [])
 
     def test_follow_on_the_threads_fixed_inbox_id_counts_without_its_task(self):
