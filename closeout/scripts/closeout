@@ -1533,7 +1533,8 @@ def check_processes(sess, rep, harness_pid):
 # Settling a T3 thread doesn't stop what posts into it: Engine follows on its
 # inbox, T3 scheduled tasks bound to it, delegated work reporting back, and
 # cron senders such as the t3-inbox helpers. Each one is a WAKE item, a
-# question for the user. The checker only reads; it never ends one.
+# question for the user, except the Engine follow of a finished task: an AUTO
+# item the session ends itself. The checker only reads; it never ends one.
 
 WAKE_FILE_MAX = 64 * 1024
 WAKE_SCAN_BUDGET = 3.0
