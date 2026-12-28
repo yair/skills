@@ -101,6 +101,15 @@ has to move. Two kinds of host:
   `SMTP_TLS_NAME`, the name on that server's certificate.
 - **The host is the mail server:** only `MAIL_FROM` and `MAIL_TO`.
 
+**Bots.** The host's own bot is only the host's: do not give it one that another host or
+Engine uses, or messages arrive in the wrong chat. A host whose Engine sends pings also
+gets Engine's bot, as `TELEGRAM_TOKEN_FILE.engine`; the chat id is the same. `--check`
+then says `telegram from engine: its own bot`. If that token cannot be read, the host's
+bot sends the message, and `--check` reports it.
+
+A notifier older than version 3 does not know that line: it reports it as a problem and
+uses the host's bot. So update first (`sudo /usr/local/sbin/notify-jay-kit update`).
+
 Secrets are root's, mode 0640, with a group or an ACL for the accounts that may
 notify, in a directory those can pass through (0711). They are never in Git,
 argv, Engine or chat.

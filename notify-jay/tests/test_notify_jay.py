@@ -396,7 +396,7 @@ class Channels(Base):
         self.run_it("--flush")
         self.assertEqual((self.telegram.got, self.queued()), ([], []))
         self.assertEqual(self.run_it(*args, env=strict), 0)     # the window was given back
-        self.assertEqual(self.run_it(*args, env=strict), 1)     # throttled, so not sent
+        self.assertEqual(self.run_it(*args, env=strict), 2)     # throttled: not sent, and nothing is wrong
         self.assertEqual(self.run_it(*args), 0)
         self.assertEqual((len(self.telegram.got), self.smtp.connections), (1, 0))
 
@@ -408,6 +408,57 @@ class Channels(Base):
         (self.root / "token").unlink()
         self.assertEqual(self.run_it("--ping", "s", "b", env={"NOTIFY_JAY_STRICT": "1"}), 1)
         self.assertEqual((self.smtp.connections, self.telegram.got, self.queued()), (0, [], []))
+
+    def own_bot(self, **kw):
+        (self.root / "engine").write_text("777:SECRET-engine\n")
+        self.conf(extra=f"TELEGRAM_TOKEN_FILE.engine={self.root}/engine\n", **kw)
+
+    def bots(self):
+        return [path.removeprefix("/bot").removesuffix("/sendMessage") for path, _ in self.telegram.got]
+
+    def test_a_source_with_its_own_bot_uses_it(self):
+        """Engine's messages in Engine's chat, from any host; fizik's in its host's."""
+        self.own_bot()
+        self.run_it("--ping", "--from", "engine", "verdict", "b")
+        self.run_it("--urgent", "--from", "engine", "landing failed", "b")
+        self.run_it("--ping", "--from", "fizik", "due today", "b")
+        self.run_it("--ping", "disk", "b")
+        self.assertEqual(self.bots(), ["777:SECRET-engine"] * 2 + [TOKEN] * 2)
+        self.assertEqual({body["chat_id"] for _, body in self.telegram.got}, {CHAT})
+        self.assertEqual(len(self.smtp.got), 1)
+        self.assertNotIn("not a known", self.journal())
+
+    def test_a_queued_notice_keeps_its_bot(self):
+        self.own_bot()
+        self.smtp.refuse = self.telegram.refuse = True
+        self.run_it("--urgent", "--from", "engine", "s", "b")
+        self.telegram.refuse = False
+        self.run_it("--flush")
+        self.assertEqual((self.bots(), self.queued()), (["777:SECRET-engine"], []))
+
+    def test_an_unusable_own_bot_is_replaced_by_the_hosts(self):
+        self.own_bot()
+        for spoil in (lambda p: p.chmod(0), lambda p: p.unlink(), lambda p: p.write_text("\n"),
+                      lambda p: p.write_bytes(b"\xff")):
+            spoil(self.root / "engine")
+            self.assertEqual(self.run_it("--ping", "--from", "engine", "s", "b", env={"NOTIFY_JAY_STRICT": "1"}), 0)
+            self.assertIn("engine's own bot cannot be used", self.journal())
+            self.assertEqual(self.run_it("--check"), 1)
+            self.assertIn("its own is not usable", self.out)
+            self.assertIn("ping: ready", self.out.splitlines())
+        self.assertEqual(self.bots(), [TOKEN] * 4)
+
+    def test_an_own_bots_token_stays_secret(self):
+        self.own_bot()
+        self.assertEqual(self.run_it("--check"), 0)
+        self.assertIn("telegram from engine: its own bot", self.out)
+        seen = self.out
+        self.telegram.server_close()
+        self.telegram.shutdown()
+        self.run_it("--ping", "--from", "engine", "s", "b")
+        seen += self.out + self.journal()
+        self.assertIn("telegram failed", seen)
+        self.assertNotIn("SECRET", seen)
 
     def test_a_ping_stays_a_ping_with_urgent(self):
         for order in (("--ping", "--urgent"), ("--urgent", "--ping")):

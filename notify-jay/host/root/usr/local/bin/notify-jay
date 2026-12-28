@@ -7,7 +7,8 @@
   notify-jay --urgent "subject" ["body"]
   notify-jay --ping "subject" ["body"]     on the phone now without sound, or never;
                                            with --ping --sound it makes one
-  notify-jay --from NAME ...               [NAME] before the subject, not [HOST]
+  notify-jay --from NAME ...               [NAME] before the subject, not [HOST],
+                                           and through NAME's own bot if it has one
   notify-jay --unit NAME [--user-unit]     used by the notify-jay@ templates
   notify-jay --flush                       send what is queued (a timer does)
   notify-jay --check [--connect]           show the setup; sends nothing. With
@@ -42,7 +43,7 @@ What it does:
     whatever happens. The exception is NOTIFY_JAY_STRICT=1, for callers that
     retry by themselves until the mail is out: exit 1 when the mail was not
     sent now, or the ping was not. Then nothing is queued and Telegram does not
-    stand in for mail. A throttled notice exits 0, a throttled ping 1.
+    stand in for mail. A throttled notice exits 0, a throttled ping 2.
 
 A systemd unit opts in with this line in [Unit], system and user units alike:
   OnFailure=notify-jay@%n.service
@@ -63,7 +64,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "2"
+VERSION = "3"
 # Overrides are for tests, and a privileged run ignores them: they name a
 # program to run and files to read.
 ENV = {} if os.geteuid() == 0 or os.geteuid() != os.getuid() else os.environ
@@ -76,6 +77,7 @@ STRICT = os.environ.get("NOTIFY_JAY_STRICT") == "1"
 KEYS = {"MAIL_FROM", "MAIL_TO", "SMTP_HOST", "SMTP_PORT", "SMTP_USER",
         "SMTP_PASSWORD_FILE", "SMTP_TLS_NAME", "TELEGRAM_TOKEN_FILE",
         "TELEGRAM_CHAT_ID_FILE", "TELEGRAM_API", "TELEGRAM_STANDS_IN"}
+OWN_BOT = "TELEGRAM_TOKEN_FILE."            # and the NAME of --from NAME
 UNIT_EVERY = 21600          # one notice per failing unit in six hours
 QUEUE_MAX = 100             # notices; the oldest go first
 QUEUE_DAYS = 14
@@ -164,7 +166,7 @@ def load_conf():
                     continue
                 key, sep, value = line.partition("=")
                 key, value = key.strip(), value.strip()
-                if not sep or key not in KEYS:
+                if not sep or key not in KEYS and not re.fullmatch(re.escape(OWN_BOT) + r"[\w-]+", key):
                     problems.append(f"{CONF}:{n}: not a known KEY=VALUE line")
                     continue
                 if len(value) > 1 and value[0] == value[-1] and value[0] in "'\"":
@@ -182,6 +184,8 @@ def read_secret(path):
             value = fh.read().strip()
     except PermissionError:
         raise Denied(f"{account()[0]} may not read {path}") from None
+    except UnicodeDecodeError:
+        raise OSError(f"{path} is not text") from None
     if not value:
         raise OSError(f"{path} is empty")
     return value
@@ -295,6 +299,12 @@ def send_mail(conf, state, notice, limit):
     # Accepted. How the connection ends does not matter any more.
 
 
+def own_token(conf, source):
+    """The token of SOURCE's own bot, or None if it has none here."""
+    path = conf.get(OWN_BOT + source)
+    return read_secret(path) if path else None
+
+
 def send_telegram(conf, state, notice, limit):
     if not (conf.get("TELEGRAM_TOKEN_FILE") and conf.get("TELEGRAM_CHAT_ID_FILE")):
         raise NotSetUp
@@ -305,6 +315,10 @@ def send_telegram(conf, state, notice, limit):
         chat = read_secret(conf["TELEGRAM_CHAT_ID_FILE"])
     except FileNotFoundError:
         raise NotSetUp from None
+    try:
+        token = own_token(conf, notice["source"]) or token
+    except (OSError, Denied) as exc:            # better in the wrong chat than in none
+        journal(f"{notice['source']}'s own bot cannot be used, so {HOST}'s sends this: {exc}")
     # Telegram refuses more than 4096 UTF-16 units. A journal ends with the
     # reason, so keep the end as well as the beginning.
     text = f"{tag(notice)} {shorten(notice['subject'], 200)}\n\n{clip(notice['body'], 500, 1200)}".strip()
@@ -841,6 +855,14 @@ def check(conf, problems, state, ask_server):
         print(f"{channel}: {status}")
         if status.startswith("not usable"):
             problems.append(f"{channel} {status}")
+    for key in sorted(k for k in conf if k.startswith(OWN_BOT)):
+        source, status = key[len(OWN_BOT):], "its own bot"
+        try:
+            own_token(conf, source)
+        except (OSError, Denied) as exc:
+            status = f"{HOST}'s bot, because its own is not usable: {exc}"
+            problems.append(f"telegram from {source}: {status}")
+        print(f"telegram from {source}: {status}")
     # Callers look for exactly "ping: ready".
     print(f"ping: {'ready' if 'telegram' in ready else 'not possible, it needs telegram'}")
     if not ready:
@@ -886,7 +908,7 @@ def notify(conf, state, subject, body, every, key, urgent=False, ping=False, sou
                 if throttle.closed():
                     throttle.hold()
                     journal(f"throttled (not sent, key {key}, window {every}s): {subject}", 6)
-                    return 1 if ping else 0     # see STRICT: 0 says that a ping went out
+                    return 2 if ping else 0     # see STRICT: 0 says that a ping went out
                 if throttle.held:
                     notice["body"] += (f"\n\n({throttle.held} more of these were journalled without"
                                        f" mail since the last one: {journal_hint()})")

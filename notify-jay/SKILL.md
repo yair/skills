@@ -70,15 +70,21 @@ only, and the same unit reports at most once in six hours.
   one message on the phone without sound, now or never. It is not mailed, not queued,
   and lost if it cannot be sent, so never use it for a failure, and not together with
   `--urgent`, which it overrules. Engine's "verdict to give" is the example. If several
-  hosts could send it, set `NOTIFY_JAY_STRICT=1`: exit 1 means that this host did not
-  send it now, and another may.
+  hosts could send it, set `NOTIFY_JAY_STRICT=1`: exit 1 means that this host cannot
+  confirm it, and another may send it. Rarely it arrived all the same, and then comes
+  twice. Exit 2 means that your own `--every` held it back.
 - `--ping --sound` is the same with a sound. Only where Yair asked for one: bakkies'
   "a phone joined the tailnet" is the example.
 - Before relying on `--ping`, look for the line `ping: ready` in `notify-jay --check`,
   run as the account that will notify. A host without a bot does not say it, nor does
   an older notify-jay, which would mail "--ping" as a subject.
-- `--from NAME` puts `[NAME]` before the subject instead of the host. Only for what
-  concerns the whole fleet, whichever host happens to send it.
+- `--from NAME` puts `[NAME]` before the subject instead of the host. For a source that
+  Yair knows by name, such as Engine or fizik. **On the phone, a source with a bot of its
+  own arrives in that bot's chat, from whichever host; everything else arrives in the
+  chat of the host that sent it** (Yair, 2026-12-28). Only Engine has its own. A bot for
+  another source is Yair's decision; its admin then adds one line to the settings.
+- With no body, give it `</dev/null`: if stdin is a pipe that stays open, it waits for
+  the end.
 - **It never fails its caller:** exit 0 whatever happens, at most about 16
   seconds after any piped input ends. What cannot be sent now is sent later,
   for accounts that have the flush timer (`--check` says "last flush") and can

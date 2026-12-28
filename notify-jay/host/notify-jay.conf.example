@@ -22,3 +22,6 @@ SMTP_PASSWORD_FILE=/etc/notify-jay/mail.pass
 # TELEGRAM_CHAT_ID_FILE=/etc/notify-jay/telegram-chat-id
 # TELEGRAM_STANDS_IN=no     only for --urgent and --ping: for a host whose callers send
 #                           Telegram themselves, or are meant to be mail only
+# A source with a bot of its own: what is sent with "--from engine" goes through this one,
+# to the same chat id. Every other name goes through the host's bot above.
+# TELEGRAM_TOKEN_FILE.engine=/etc/notify-jay/telegram-token-engine
