@@ -81,8 +81,8 @@ only, and the same unit reports at most once in six hours.
 - `--from NAME` puts `[NAME]` before the subject instead of the host. For a source that
   Yair knows by name, such as Engine or fizik. **On the phone, a source with a bot of its
   own arrives in that bot's chat, from whichever host; everything else arrives in the
-  chat of the host that sent it** (Yair, 2026-12-28). Only Engine has its own. A bot for
-  another source is Yair's decision; its admin then adds one line to the settings.
+  chat of the host that sent it** (Yair, 2026-12-28). Only Engine and NetAlertX have their
+  own. A bot for another source is Yair's decision; its admin then adds one line to the settings.
 - With no body, give it `</dev/null`: if stdin is a pipe that stays open, it waits for
   the end.
 - **It never fails its caller:** exit 0 whatever happens, at most about 16
